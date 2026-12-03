@@ -278,3 +278,13 @@ import Testing
         #expect(port.summary == "live-demo · src/server.py")
     }
 }
+
+@Suite struct UptimeTests {
+    @Test func readsLikeAPerson() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        #expect(MenuBarTools.uptime(since: now.addingTimeInterval(-20), now: now) == "under a minute")
+        #expect(MenuBarTools.uptime(since: now.addingTimeInterval(-4 * 60), now: now) == "4 min")
+        #expect(MenuBarTools.uptime(since: now.addingTimeInterval(-125 * 60), now: now) == "2 h 5 min")
+        #expect(MenuBarTools.uptime(since: now.addingTimeInterval(-76 * 3600), now: now) == "3 d 4 h")
+    }
+}

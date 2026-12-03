@@ -106,13 +106,16 @@ enum PortActions {
 
     /// The first code editor installed, for opening a project folder.
     static let editor: (name: String, url: URL)? = {
-        let editors = ["com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "dev.zed.Zed",
-                       "com.sublimetext.4"]
+        let editors = ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "com.microsoft.VSCodeInsiders",
+                       "dev.zed.Zed", "com.sublimetext.4"]
         for identifier in editors {
-            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) {
-                return (FileManager.default.displayName(atPath: url.path)
-                    .replacingOccurrences(of: ".app", with: ""), url)
-            }
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) else { continue }
+            // The plain Info.plist name, not the localized one: an app's
+            // translations can rename it (Cursor's English strings say
+            // "Grok Build"), and the button should say what will open.
+            let name = Bundle(url: url)?.infoDictionary?["CFBundleName"] as? String
+                ?? url.deletingPathExtension().lastPathComponent
+            return (name, url)
         }
         return nil
     }()
@@ -125,8 +128,11 @@ enum PortActions {
 
     /// The folder that best stands for where the code is.
     static func folder(of port: ListeningPort) -> String? {
-        port.details.project?.root ?? port.details.container?.composeDirectory
-            ?? port.details.workingDirectory.flatMap { $0 == "/" ? nil : $0 }
+        if let root = port.details.project?.root { return root }
+        if let container = port.details.container { return container.composeDirectory }
+        // A bare working folder only when it looks like somewhere code lives,
+        // not a daemon's `/` or a helper's spot in ~/Library.
+        return port.details.workingDirectory.flatMap { ProjectLocator.isWorthSearching($0) ? $0 : nil }
     }
 }
 

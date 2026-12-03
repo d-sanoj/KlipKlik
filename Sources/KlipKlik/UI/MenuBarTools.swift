@@ -22,6 +22,7 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
     private let portsMenu = NSMenu()
     private var homebrewItem: NSMenuItem?
     private var portsSignature: [String]?
+    private var portsNeedFreshRows = false
     /// Submenus on screen right now, so changes rebuild only what is visible.
     private var openMenus = Set<ObjectIdentifier>()
     private var cancellables = Set<AnyCancellable>()
@@ -95,7 +96,8 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
         case portsMenu:
             // Once per opening, not on a timer: rebuilding the menu would
             // close a port's submenu while it is being read.
-            portsSignature = nil
+            // The scan this starts replaces figures from the last opening.
+            portsNeedFreshRows = true
             tools.ports.refresh()
         default: break
         }
@@ -115,8 +117,8 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
             // Memory and CPU figures change on every scan; the menu shows
             // neither, so it is rebuilt only when its rows would differ.
             if menu === portsMenu {
-                let signature = portsMenuSignature()
-                guard signature != portsSignature else { continue }
+                guard portsNeedFreshRows || portsMenuSignature() != portsSignature else { continue }
+                if !tools.ports.isLoading { portsNeedFreshRows = false }
             }
             rebuild(menu)
         }
@@ -204,12 +206,8 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
             for port in model.ports.prefix(30) {
                 let item = NSMenuItem(title: port.command, action: nil, keyEquivalent: "")
                 item.image = Self.processIcon(port.pid)
-                // Port and program in fixed columns, so "5000" and "51008"
-                // put the program name in the same place.
-                item.attributedTitle = Self.row(
-                    String(port.port), Self.clipped(port.details.appName ?? port.command, 18),
-                    trailing: Self.clipped(port.summary, 40)
-                )
+                item.attributedTitle = Self.portRow(port)
+                item.toolTip = port.details.commandLine.isEmpty ? nil : port.details.commandLine
                 item.submenu = portSubmenu(port)
                 menu.addItem(item)
             }
@@ -249,8 +247,18 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
             facts.append([framework, details.analysis.runtime?.rawValue, details.analysis.runtimeVersion]
                 .compactMap { $0 }.joined(separator: " · "))
         }
+        if let venv = details.virtualEnvironment {
+            facts.append("Environment: \(Self.abbreviated(venv))")
+        }
+        if !details.arguments.isEmpty {
+            facts.append("Command: \(Self.clipped(details.commandLine, 70))")
+        }
         if let chain = details.launchChain {
             facts.append("Started from \(Self.clipped(chain, 50))")
+        }
+        if let start = details.startDate {
+            facts.append("Running for \(Self.uptime(since: start))"
+                + (details.residentBytes.map { " · \(formattedBytes(Int64($0))) memory" } ?? ""))
         }
         facts.append("PID \(port.pid)" + (port.workerPIDs.isEmpty ? "" : " + \(port.workerPIDs.count) workers")
             + " · " + (port.isLocalOnly ? "This Mac only" : "Reachable from the network"))
@@ -284,6 +292,54 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
         return submenu
     }
 
+    /// A port's row, readable without opening anything:
+    ///
+    ///     8000   Python · Uvicorn                      This Mac
+    ///            billing-api · app/main.py  ⎇ feature/invoices
+    ///            ~/code/billing-api · up 2 h 5 min · 142 MB
+    static func portRow(_ port: ListeningPort) -> NSAttributedString {
+        let details = port.details
+        var program = [details.appName ?? port.command]
+        if let kind = details.analysis.framework ?? details.analysis.runtime?.rawValue,
+           kind.caseInsensitiveCompare(program[0]) != .orderedSame {
+            program.append(kind)
+        }
+        let text = NSMutableAttributedString(attributedString: row(
+            String(port.port), clipped(program.joined(separator: " · "), 30),
+            trailing: port.isLocalOnly ? "This Mac" : "Network"
+        ))
+
+        var what = clipped(port.summary, 52)
+        if let branch = details.project?.gitBranch { what += "   ⎇ " + clipped(branch, 24) }
+        var meta: [String] = []
+        if let folder = PortActions.folder(of: port) { meta.append(clipped(abbreviated(folder), 42)) }
+        if let start = details.startDate { meta.append("up " + uptime(since: start)) }
+        if let memory = details.residentBytes { meta.append(formattedBytes(Int64(memory))) }
+
+        let indent = NSMutableParagraphStyle()
+        indent.firstLineHeadIndent = 58
+        indent.headIndent = 58
+        indent.lineBreakMode = .byTruncatingMiddle
+        let small = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        for (line, color) in [(what, NSColor.secondaryLabelColor), (meta.joined(separator: " · "), .tertiaryLabelColor)]
+        where !line.isEmpty {
+            text.append(NSAttributedString(string: "\n" + line, attributes: [
+                .font: small, .foregroundColor: color, .paragraphStyle: indent
+            ]))
+        }
+        return text
+    }
+
+    /// "4 min", "2 h 5 min", "3 d 4 h".
+    static func uptime(since start: Date, now: Date = Date()) -> String {
+        let minutes = max(0, Int(now.timeIntervalSince(start) / 60))
+        if minutes < 1 { return "under a minute" }
+        if minutes < 60 { return "\(minutes) min" }
+        let hours = minutes / 60
+        if hours < 24 { return minutes % 60 == 0 ? "\(hours) h" : "\(hours) h \(minutes % 60) min" }
+        return hours % 24 == 0 ? "\(hours / 24) d" : "\(hours / 24) d \(hours % 24) h"
+    }
+
     private static func clipped(_ text: String, _ limit: Int) -> String {
         text.count > limit ? String(text.prefix(limit - 1)) + "…" : text
     }
@@ -305,7 +361,7 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
     /// A row with a right-aligned last column: "Claude ……… 688 MB". With a
     /// `middle`, the first column is a fixed-width one (a port number) and
     /// the middle starts at the same place on every row.
-    private static func row(
+    static func row(
         _ leading: String, _ middle: String? = nil, trailing: String, dim: Bool = false
     ) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
