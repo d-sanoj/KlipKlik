@@ -12,11 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var finderCutMove: FinderCutMove!
     private var shelves: ShelfManager!
     private var fallbackHotKey: CarbonHotKey?
-    private var pasteStackHotKey: CarbonHotKey?
-    private var pasteStack: PasteStack!
-    private let snippets = SnippetExpander()
     private let finderExtras = FinderExtras()
-    private let removalWatcher = AppRemovalWatcher()
     private var statusItem: NSStatusItem!
     /// Built on first use. Constructing it eagerly cost a window, an
     /// `NSHostingController` and the whole SwiftUI view graph at launch — for a
@@ -38,7 +34,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var timeZoneMenuItem: NSMenuItem!
     private var stripFormattingItem: NSMenuItem!
     private var newShelfItem: NSMenuItem!
-    private var pasteStackItem: NSMenuItem!
     private var restoreLinkItem: NSMenuItem!
     /// The Mac tools' live submenus.
     private let menuTools = MenuBarTools()
@@ -92,8 +87,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // started from an already-trusted terminal inherits that trust, an app
         // launched from Finder does not), and this file is the only way to see
         // which one you are actually looking at.
-        try? "trusted=\(AccessibilityPermission.isTrusted) pid=\(getpid())\n"
-            .write(toFile: "/tmp/klipklik-trust.txt", atomically: true, encoding: .utf8)
+        if ProcessInfo.processInfo.environment["KLIPKLIK_DEBUG"] == "1" {
+            try? "trusted=\(AccessibilityPermission.isTrusted) pid=\(getpid())\n"
+                .write(toFile: "/tmp/klipklik-trust.txt", atomically: true, encoding: .utf8)
+        }
 
         monitor.start()
         purge.start()
@@ -141,83 +138,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// The features added alongside the clipboard: paste stack, snippets,
-    /// Finder keys, the removal watcher and Homebrew checks.
-    /// Each reports its own pasteboard writes to the monitor, like the popup
-    /// and the shelves do, so none of them shows up in history as a copy.
+    /// The features added alongside the clipboard: floating cards, Finder
+    /// keys and Homebrew checks. Each reports its own pasteboard writes to the
+    /// monitor, like the popup and the shelves do, so none of them shows up in
+    /// history as a copy.
     private func startExtras() {
         let ignore: (Int) -> Void = { [weak self] changeCount in
             self?.monitor.ignoreChangeCount(changeCount)
         }
 
-        pasteStack = PasteStack(store: store)
-        pasteStack.onDidWriteToPasteboard = ignore
-        pasteStack.$isActive
-            .combineLatest(pasteStack.$queue)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _, _ in self?.refreshStatusIcon() }
-            .store(in: &cancellables)
-        monitor.onCapture = { [weak self] item in self?.pasteStack.collect(item) }
-        // ⌃⌥⌘C: start or stop collecting. Carbon, so it needs no permission.
-        pasteStackHotKey = CarbonHotKey(
-            keyCode: UInt32(kVK_ANSI_C),
-            modifiers: UInt32(cmdKey | optionKey | controlKey)
-        ) { [weak self] in
-            self?.togglePasteStack()
-        }
-
         FloatingCards.shared.onDidWriteToPasteboard = ignore
-
-        snippets.onDidWriteToPasteboard = ignore
-        snippets.start()
 
         finderExtras.onAddToShelf = { [weak self] urls in self?.shelves.addFiles(urls) }
         finderExtras.start()
         monitor.onPasteboardChange = { [weak self] in self?.finderExtras.update() }
-        Settings.shared.$finderRenameKey.map { _ in () }
-            .merge(with: Settings.shared.$finderPasteImage.map { _ in () },
-                   Settings.shared.$shelvesEnabled.map { _ in () })
+        Settings.shared.$finderPasteImage.map { _ in () }
+            .merge(with: Settings.shared.$shelvesEnabled.map { _ in () })
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.finderExtras.update() }
             .store(in: &cancellables)
 
-        removalWatcher.onAppRemoved = { [weak self] removed in self?.offerCleanup(after: removed) }
-        Settings.shared.$watchRemovedApps
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] on in on ? self?.removalWatcher.start() : self?.removalWatcher.stop() }
-            .store(in: &cancellables)
-
         Homebrew.shared.start()
-    }
-
-    private func togglePasteStack() {
-        if !pasteStack.isActive, !AccessibilityPermission.isTrusted {
-            let alert = NSAlert()
-            alert.messageText = "Paste stack needs Accessibility"
-            alert.informativeText = "Each ⌘V is handed back to the app you are pasting into, "
-                + "which needs Accessibility. Turn it on for KlipKlik, then start the stack again."
-            alert.addButton(withTitle: "Open Settings…")
-            alert.addButton(withTitle: "Later")
-            if FloatingAlert.run(alert) == .alertFirstButtonReturn { AccessibilityPermission.allow() }
-            return
-        }
-        pasteStack.toggle()
-    }
-
-    /// An app left Applications and left files behind: offer to clear them.
-    private func offerCleanup(after removed: AppRemovalWatcher.RemovedApp) {
-        let total = removed.leftovers.reduce(Int64(0)) { $0 + ($1.size ?? 0) }
-        let alert = NSAlert()
-        alert.messageText = "\(removed.name) left \(removed.leftovers.count) "
-            + "item\(removed.leftovers.count == 1 ? "" : "s") behind"
-        alert.informativeText = "Its settings, caches and support files (\(formattedBytes(total))) "
-            + "are still on this Mac. Review them before anything is removed."
-        alert.addButton(withTitle: "Review…")
-        alert.addButton(withTitle: "Not Now")
-        guard FloatingAlert.run(alert) == .alertFirstButtonReturn else { return }
-        showPreferences(.uninstall)
-        preferences?.pages.tools.uninstall.show(removed: removed)
     }
 
     private func showOnboarding(mode: OnboardingView.Mode) {
@@ -235,9 +177,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         doubleTap.stop()
         finderCutMove.stop()
         finderExtras.stop()
-        snippets.stop()
-        removalWatcher.stop()
-        pasteStack?.stop()
         shelves.stop()
         clockTimer?.invalidate()
         // Pinned items are an archive and stay; everything else, including its
@@ -296,8 +235,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.title = title
         if cutPending {
             button.toolTip = "Cut pending — press ⌘ V in another folder to move"
-        } else if let stack = pasteStack, stack.isActive {
-            button.toolTip = "Paste stack — \(stack.queue.count) waiting. ⌃⌥⌘C stops it."
         } else {
             button.toolTip = "KlipKlik — \(zone.identifier.replacingOccurrences(of: "_", with: " "))"
         }
@@ -310,16 +247,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshStatusIcon()
     }
 
-    /// Scissors win over the stack: a pending cut is the more urgent thing to
-    /// know about, and it clears itself on the next paste.
     private func refreshStatusIcon() {
         guard let button = statusItem?.button else { return }
         if cutPending {
             button.image = NSImage(systemSymbolName: "scissors", accessibilityDescription: "Cut pending")
-        } else if pasteStack?.isActive == true {
-            button.image = NSImage(
-                systemSymbolName: "square.stack.3d.up", accessibilityDescription: "Paste stack on"
-            )
         } else {
             button.image = nil
         }
@@ -354,10 +285,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         newShelfItem = addItem(to: menu, "New Shelf", symbol: "tray.2",
                                action: #selector(newShelf), key: "s", modifiers: [.option, .command])
-
-        pasteStackItem = addItem(to: menu, "Start Paste Stack", symbol: "square.stack.3d.up",
-                                 action: #selector(togglePasteStackFromMenu),
-                                 key: "c", modifiers: [.control, .option, .command])
 
         addItem(to: menu, "Scrolling Screenshot", symbol: "scroll", action: #selector(startScrollCapture))
 
@@ -673,18 +600,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Hidden rather than disabled: a permanently greyed row for a feature you
         // turned off is just clutter explaining itself.
         newShelfItem?.isHidden = !Settings.shared.shelvesEnabled
-
-        if let stack = pasteStack {
-            pasteStackItem?.title = stack.isActive
-                ? "Stop Paste Stack (\(stack.queue.count) waiting)"
-                : "Start Paste Stack"
-        }
         restoreLinkItem?.isHidden = !monitor.linkCleaner.canRestore
 
         menuTools.refreshTitles()
     }
-
-    @objc private func togglePasteStackFromMenu() { togglePasteStack() }
 
     @objc private func startScrollCapture() {
         // After the menu has closed, so it is not in the first shot.
@@ -692,7 +611,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func restoreOriginalLink() { monitor.linkCleaner.restoreOriginal() }
-
 
     @objc private func openPopup() { popup.show() }
 
@@ -760,19 +678,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        // Opens the KlipKlik window at a page ("uninstall", "cache", "shelf"…),
+        // Opens the KlipKlik window at a page ("ports", "homebrew", "shelf"…),
         // for driving it from scripts during development.
         center.addObserver(
             forName: Notification.Name("com.sanoj.KlipKlik.tools"),
             object: nil,
             queue: .main
         ) { [weak self] note in
-            let page = (note.object as? String).flatMap(SettingsPage.init(rawValue:)) ?? .uninstall
+            let page = (note.object as? String).flatMap(SettingsPage.init(rawValue:)) ?? .ports
             self?.showPreferences(page)
         }
 
-        // Pops one Mac Tools submenu ("cache", "ports", "homebrew",
-        // "uninstall") up near the top-left of the main screen and closes it
+        // Pops one Mac Tools submenu ("ports", "homebrew") up near the top-left of the main screen and closes it
         // again, so the menus can be looked at without clicking.
         center.addObserver(
             forName: Notification.Name("com.sanoj.KlipKlik.previewMenu"),

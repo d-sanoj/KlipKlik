@@ -4,15 +4,13 @@ import Carbon.HIToolbox
 
 /// Small Finder conveniences, all active only while Finder is frontmost:
 ///
-/// * **F2** starts renaming the selection, as on Windows. Finder's own key for
-///   that is Return, so F2 is answered by posting one.
 /// * **⌘V with a picture on the clipboard** writes it into the front folder as
 ///   a PNG. Finder can only paste files, so without this the keystroke just
 ///   beeps — taking it over loses nothing.
 /// * **⇧⌥⌘S** sends the Finder selection to a shelf.
 ///
 /// The keys are Carbon hot keys, held only while Finder is in front, so no
-/// other app ever loses F2, ⌘V or ⇧⌥⌘S.
+/// other app ever loses ⌘V or ⇧⌥⌘S.
 final class FinderExtras {
     private static let finderBundleID = "com.apple.finder"
     private static let routerOwner = "finderImagePaste"
@@ -20,7 +18,6 @@ final class FinderExtras {
     /// Hands the selection to the shelves.
     var onAddToShelf: (([URL]) -> Void)?
 
-    private var renameHotKey: CarbonHotKey?
     private var shelfHotKey: CarbonHotKey?
     private var claimsPaste = false
     private var finderIsFrontmost = false
@@ -53,16 +50,6 @@ final class FinderExtras {
     func update() {
         let settings = Settings.shared
 
-        if finderIsFrontmost, settings.finderRenameKey {
-            if renameHotKey == nil {
-                renameHotKey = CarbonHotKey(keyCode: UInt32(kVK_F2), modifiers: 0) { [weak self] in
-                    self?.rename()
-                }
-            }
-        } else {
-            renameHotKey = nil
-        }
-
         if finderIsFrontmost, settings.shelvesEnabled {
             if shelfHotKey == nil {
                 shelfHotKey = CarbonHotKey(
@@ -87,15 +74,6 @@ final class FinderExtras {
             claimsPaste = false
             PasteKeyRouter.shared.release(Self.routerOwner)
         }
-    }
-
-    // MARK: F2
-
-    private func rename() {
-        // Already editing a name, or in the search field: F2 means nothing
-        // there, and a posted Return would commit the edit.
-        guard !Self.focusedElementIsTextInput() else { return }
-        Paster.send(keyCode: CGKeyCode(kVK_Return), flags: [])
     }
 
     // MARK: ⌘V a picture

@@ -3,11 +3,10 @@ import Carbon.HIToolbox
 
 /// The one owner of the ⌘V hot key.
 ///
-/// Three features want to take over ⌘V at times: Finder cut-and-move, the paste
-/// stack, and pasting a picture into Finder as a file. Carbon refuses a second
+/// Two features want to take over ⌘V at times: Finder cut-and-move, and
+/// pasting a picture into Finder as a file. Carbon refuses a second
 /// registration of a key this process already holds, so if each registered its
-/// own, whichever came second would silently fail — a pending Finder cut would
-/// stop working the moment a paste stack started. Instead each *claims* ⌘V
+/// own, whichever came second would silently fail. Instead each *claims* ⌘V
 /// here, and the highest-priority claim gets the keystroke.
 ///
 /// The key is held only while someone has a claim. With no claims — the normal
@@ -16,7 +15,6 @@ final class PasteKeyRouter {
     static let shared = PasteKeyRouter()
 
     enum Priority: Int {
-        case pasteStack = 10
         case finderImage = 50
         case finderCutMove = 100
     }

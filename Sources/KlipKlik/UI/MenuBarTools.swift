@@ -4,10 +4,10 @@ import Combine
 /// The Mac tools as live submenus of the menu bar menu.
 ///
 /// Each submenu fills itself when it opens and keeps itself current while it
-/// is open: a scan that finishes, a port that appears, an update that lands
-/// all show up without reopening it. The everyday action is one click — clear
-/// the safe caches, update a package, stop a port, uninstall an app — and
-/// anything that needs a closer look hands over to the matching Settings page.
+/// is open: a port that appears, an update that lands all show up without
+/// reopening it. The everyday action is one click — update a package, open
+/// or stop a port — and anything that needs a closer look hands over to the
+/// matching Settings page.
 ///
 /// Everything goes through `ToolsModel.shared`, the same state the Settings
 /// pages show, so a scan started here is the one waiting there.
@@ -18,12 +18,16 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
     private let tools = ToolsModel.shared
     private let homebrew = Homebrew.shared
 
-    private let uninstallMenu = NSMenu()
-    private let cacheMenu = NSMenu()
     private let homebrewMenu = NSMenu()
     private let portsMenu = NSMenu()
-    private let usageMenu = NSMenu()
     private var homebrewItem: NSMenuItem?
+    private var portsSignature: [String]?
+    private var portsNeedFreshRows = false
+    /// Ports ticked in the menu, kept across rebuilds while it is open.
+    private var portSelection = Set<ListeningPort.ID>()
+    private var portRows: [PortCheckRowView] = []
+    private var stopSelectedItem: NSMenuItem?
+    private var selectAllItem: KeepOpenItem?
     /// Submenus on screen right now, so changes rebuild only what is visible.
     private var openMenus = Set<ObjectIdentifier>()
     private var cancellables = Set<AnyCancellable>()
@@ -32,7 +36,7 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
 
     override init() {
         super.init()
-        for menu in [uninstallMenu, cacheMenu, homebrewMenu, portsMenu, usageMenu] {
+        for menu in [homebrewMenu, portsMenu] {
             menu.delegate = self
             menu.autoenablesItems = false
         }
@@ -44,10 +48,7 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
         // the event-tracking mode — so the menu you are looking at never
         // updated.
         let changes: [AnyPublisher<Void, Never>] = [
-            tools.uninstall.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
-            tools.cache.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             tools.ports.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
-            tools.fileUsage.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             homebrew.objectWillChange.map { _ in () }.eraseToAnyPublisher()
         ]
         Publishers.MergeMany(changes)
@@ -58,16 +59,8 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
 
     /// Adds the Mac Tools rows to `menu`.
     func install(into menu: NSMenu) {
-        add("Uninstall App", symbol: "trash", submenu: uninstallMenu, to: menu)
-        add("Clear Caches", symbol: "sparkles", submenu: cacheMenu, to: menu)
-        homebrewItem = add("Homebrew", symbol: "shippingbox", submenu: homebrewMenu, to: menu)
         add("Ports", symbol: "network", submenu: portsMenu, to: menu)
-        add("What's Using It", symbol: "lock.doc", submenu: usageMenu, to: menu)
-
-        let leftovers = ActionItem(title: "Leftover Files…", symbol: "doc.badge.ellipsis") { [weak self] in
-            self?.openPage?(.leftovers)
-        }
-        menu.addItem(leftovers)
+        homebrewItem = add("Homebrew", symbol: "shippingbox", submenu: homebrewMenu, to: menu)
     }
 
     /// The parent row's title, with the number of updates waiting. Called as
@@ -89,8 +82,7 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
     /// seconds — for looking at a submenu from a script during development,
     /// where opening the real menu would need a click.
     func popUpForPreview(_ name: String, at point: NSPoint) {
-        let menus = ["uninstall": uninstallMenu, "cache": cacheMenu, "homebrew": homebrewMenu,
-                     "ports": portsMenu, "usage": usageMenu]
+        let menus = ["homebrew": homebrewMenu, "ports": portsMenu]
         guard let menu = menus[name] else { return }
         // A timer in the common modes, which run while the menu tracks.
         let close = Timer(timeInterval: 16, repeats: false) { _ in menu.cancelTracking() }
@@ -104,12 +96,14 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
         openMenus.insert(ObjectIdentifier(menu))
         // Starting work is done here, once per opening, not on every rebuild.
         switch menu {
-        case uninstallMenu: tools.uninstall.loadAppsIfNeeded()
-        case cacheMenu: tools.cache.scanIfStale()
         case homebrewMenu:
             if homebrew.installed.isEmpty, Homebrew.isInstalled { homebrew.check(refresh: false) }
-        case portsMenu: tools.ports.refresh()
-        case usageMenu: tools.fileUsage.refreshVolumes()
+        case portsMenu:
+            // Once per opening, not on a timer: rebuilding the menu would
+            // close a port's submenu while it is being read.
+            // The scan this starts replaces figures from the last opening.
+            portsNeedFreshRows = true
+            tools.ports.refresh()
         default: break
         }
         rebuild(menu)
@@ -124,8 +118,13 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
     }
 
     private func rebuildOpenMenus() {
-        for menu in [uninstallMenu, cacheMenu, homebrewMenu, portsMenu, usageMenu]
-        where openMenus.contains(ObjectIdentifier(menu)) {
+        for menu in [homebrewMenu, portsMenu] where openMenus.contains(ObjectIdentifier(menu)) {
+            // Memory and CPU figures change on every scan; the menu shows
+            // neither, so it is rebuilt only when its rows would differ.
+            if menu === portsMenu {
+                guard portsNeedFreshRows || portsMenuSignature() != portsSignature else { continue }
+                if !tools.ports.isLoading { portsNeedFreshRows = false }
+            }
             rebuild(menu)
         }
     }
@@ -133,108 +132,10 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
     private func rebuild(_ menu: NSMenu) {
         menu.removeAllItems()
         switch menu {
-        case uninstallMenu: buildUninstall(menu)
-        case cacheMenu: buildCaches(menu)
         case homebrewMenu: buildHomebrew(menu)
         case portsMenu: buildPorts(menu)
-        case usageMenu: buildUsage(menu)
         default: break
         }
-    }
-
-    // MARK: What's using it
-
-    private func buildUsage(_ menu: NSMenu) {
-        let model = tools.fileUsage
-        if model.volumes.isEmpty {
-            menu.addItem(note("No disks to eject"))
-        } else {
-            for volume in model.volumes {
-                let name = FileManager.default.displayName(atPath: volume.path)
-                let item = ActionItem(
-                    title: "Eject \(name)", image: Self.small(NSWorkspace.shared.icon(forFile: volume.path))
-                ) { [weak self] in
-                    model.ejectFromMenu(volume) { self?.openPage?(.fileUsage) }
-                }
-                item.toolTip = "Ejects it, or says which programs are keeping it busy"
-                menu.addItem(item)
-            }
-        }
-        menu.addItem(.separator())
-        menu.addItem(ActionItem(title: "Check a File or Folder…") { [weak self] in
-            self?.openPage?(.fileUsage)
-            model.chooseAndCheck()
-        })
-        menu.addItem(ActionItem(title: "Open What's Using It…") { [weak self] in self?.openPage?(.fileUsage) })
-    }
-
-    // MARK: Uninstall
-
-    private func buildUninstall(_ menu: NSMenu) {
-        let model = tools.uninstall
-        if model.isRemoving || (model.isScanning && model.target != nil) {
-            menu.addItem(note("Working on \(model.target?.name ?? "it")…"))
-            menu.addItem(.separator())
-        }
-
-        if model.isLoadingApps, model.apps.isEmpty {
-            menu.addItem(note("Finding apps…"))
-        } else if model.apps.isEmpty {
-            menu.addItem(note("No apps found"))
-        } else {
-            for app in model.apps {
-                let item = ActionItem(title: app.name, image: Self.small(app.icon)) { [weak self] in
-                    model.uninstallFromMenu(app) { self?.openPage?(.uninstall) }
-                }
-                if let size = model.appSizes[app.id] {
-                    item.attributedTitle = Self.row(app.name, trailing: formattedBytes(size))
-                }
-                item.isEnabled = !model.isRemoving
-                menu.addItem(item)
-            }
-        }
-
-        menu.addItem(.separator())
-        menu.addItem(ActionItem(title: "Review in Settings…") { [weak self] in self?.openPage?(.uninstall) })
-    }
-
-    // MARK: Caches
-
-    private func buildCaches(_ menu: NSMenu) {
-        let model = tools.cache
-        if model.isCleaning {
-            menu.addItem(note("Clearing…"))
-        } else if model.isScanning || !model.hasScanned {
-            menu.addItem(note("Measuring caches…"))
-        } else if model.safeBytes > 0 {
-            menu.addItem(ActionItem(
-                title: "Clear Safe Caches — \(formattedBytes(model.safeBytes))", symbol: "sparkles"
-            ) {
-                model.cleanSafe()
-            })
-            menu.addItem(.separator())
-            // What that click would clear, by kind, so it is not a leap of faith.
-            for category in CacheItem.Category.allCases {
-                let size = model.safeItems.filter { $0.category == category }.reduce(0) { $0 + $1.size }
-                guard size > 0 else { continue }
-                let item = note("")
-                item.attributedTitle = Self.row(category.title, trailing: formattedBytes(size), dim: true)
-                menu.addItem(item)
-            }
-        } else {
-            menu.addItem(note("Nothing worth clearing"))
-        }
-
-        menu.addItem(.separator())
-        // Stays open: the whole point is to watch the answer come in.
-        menu.addItem(KeepOpenItem(
-            title: model.isScanning ? "Scanning…" : "Scan Again",
-            symbol: "arrow.clockwise",
-            isEnabled: !model.isScanning && !model.isCleaning
-        ) {
-            model.scan()
-        })
-        menu.addItem(ActionItem(title: "Review in Settings…") { [weak self] in self?.openPage?(.cache) })
     }
 
     // MARK: Homebrew
@@ -293,32 +194,119 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
 
     // MARK: Ports
 
-    private func buildPorts(_ menu: NSMenu) {
+    /// What the Ports menu shows, to tell a real change from a re-measure.
+    private func portsMenuSignature() -> [String] {
         let model = tools.ports
-        if model.isLoading, model.ports.isEmpty {
+        return [String(model.hasLoaded)] + model.ports.prefix(40).map { "\($0.id) \($0.summary)" }
+    }
+
+    /// A checklist: click ports to tick them — the menu stays open — then
+    /// stop them together. Hovering a row shows everything about it.
+    private func buildPorts(_ menu: NSMenu) {
+        portsSignature = portsMenuSignature()
+        let model = tools.ports
+        portRows = []
+        portSelection.formIntersection(model.ports.map(\.id))
+
+        if !model.hasLoaded {
             menu.addItem(note("Listing ports…"))
         } else if model.ports.isEmpty {
             menu.addItem(note("Nothing is listening"))
         } else {
-            for port in model.ports.prefix(30) {
-                let item = ActionItem(title: port.command, image: Self.processIcon(port.pid)) {
-                    model.stop(port)
+            for port in model.ports.prefix(40) {
+                let row = PortCheckRowView(port: port, isChecked: portSelection.contains(port.id)) { [weak self] checked in
+                    if checked { self?.portSelection.insert(port.id) } else { self?.portSelection.remove(port.id) }
+                    self?.updatePortActions()
                 }
-                // Port and program in fixed columns, so "5000" and "51008"
-                // put the program name in the same place.
-                item.attributedTitle = Self.row(
-                    String(port.port), port.command,
-                    trailing: port.isLocalOnly ? "This Mac" : "Network"
-                )
-                item.toolTip = "Stop \(port.command) (PID \(port.pid)) to free port \(port.port)"
+                let item = NSMenuItem(title: "\(port.port) \(port.summary)", action: nil, keyEquivalent: "")
+                item.view = row
+                item.toolTip = Self.portTooltip(port)
+                row.toolTip = item.toolTip
+                portRows.append(row)
                 menu.addItem(item)
             }
+            if model.ports.count > 40 {
+                menu.addItem(note("\(model.ports.count - 40) more in Settings"))
+            }
+
             menu.addItem(.separator())
-            menu.addItem(note("Choose one to stop it"))
+            let stop = ActionItem(title: "", symbol: "stop.circle") { [weak self] in
+                guard let self else { return }
+                let chosen = tools.ports.ports.filter { self.portSelection.contains($0.id) }
+                portSelection.removeAll()
+                tools.ports.stop(chosen)
+            }
+            stopSelectedItem = stop
+            menu.addItem(stop)
+            let toggleAll = KeepOpenItem(title: "Select All", symbol: "checklist", isEnabled: true) { [weak self] in
+                guard let self else { return }
+                let everything = Set(portRows.map(\.port.id))
+                portSelection = portSelection == everything ? [] : everything
+                for row in portRows { row.isChecked = portSelection.contains(row.port.id) }
+                updatePortActions()
+            }
+            selectAllItem = toggleAll
+            menu.addItem(toggleAll)
+            updatePortActions()
         }
 
         menu.addItem(.separator())
-        menu.addItem(ActionItem(title: "Open Ports…") { [weak self] in self?.openPage?(.ports) })
+        menu.addItem(ActionItem(title: "Open Ports…", symbol: "macwindow") { [weak self] in self?.openPage?(.ports) })
+    }
+
+    /// The Stop and Select All rows follow the ticks, live, menu still open.
+    private func updatePortActions() {
+        let count = portSelection.count
+        stopSelectedItem?.title = count == 0 ? "Tick ports to stop them"
+            : count == 1 ? "Stop 1 Port…" : "Stop \(count) Ports…"
+        stopSelectedItem?.isEnabled = count > 0
+        let all = !portRows.isEmpty && count == portRows.count
+        selectAllItem?.setTitle(all ? "Select None" : "Select All")
+    }
+
+    /// Everything about a port, for the tooltip of its row.
+    static func portTooltip(_ port: ListeningPort) -> String {
+        let details = port.details
+        var lines = ["Port \(port.port) · \(details.appName ?? port.command) · PID \(port.pid)"]
+        if let container = details.container { lines.append("Container: \(container.name) (\(container.image))") }
+        if let project = details.project {
+            lines.append("Project: \(project.name)" + (project.gitBranch.map { " (\($0))" } ?? ""))
+            lines.append("Folder: \(abbreviated(project.root))")
+        } else if let folder = PortActions.folder(of: port) {
+            lines.append("Folder: \(abbreviated(folder))")
+        }
+        if let entry = details.relativeEntry ?? details.analysis.entryPath.map(abbreviated) {
+            lines.append("File: \(entry)")
+        }
+        if let framework = details.analysis.framework ?? details.analysis.runtime?.rawValue {
+            lines.append("Runs: \(framework)" + (details.analysis.runtimeVersion.map { " \($0)" } ?? ""))
+        }
+        if !details.arguments.isEmpty { lines.append("Command: \(clipped(details.commandLine, 120))") }
+        if let start = details.startDate {
+            lines.append("Up \(uptime(since: start))"
+                + (details.residentBytes.map { " · \(formattedBytes(Int64($0)))" } ?? ""))
+        }
+        lines.append(port.isLocalOnly ? "Reachable from this Mac only" : "Reachable from the network")
+        return lines.joined(separator: "\n")
+    }
+
+    /// "4 min", "2 h 5 min", "3 d 4 h".
+    static func uptime(since start: Date, now: Date = Date()) -> String {
+        let minutes = max(0, Int(now.timeIntervalSince(start) / 60))
+        if minutes < 1 { return "under a minute" }
+        if minutes < 60 { return "\(minutes) min" }
+        let hours = minutes / 60
+        if hours < 24 { return minutes % 60 == 0 ? "\(hours) h" : "\(hours) h \(minutes % 60) min" }
+        return hours % 24 == 0 ? "\(hours / 24) d" : "\(hours / 24) d \(hours % 24) h"
+    }
+
+    private static func clipped(_ text: String, _ limit: Int) -> String {
+        text.count > limit ? String(text.prefix(limit - 1)) + "…" : text
+    }
+
+    private static func abbreviated(_ path: String) -> String {
+        let home = NSHomeDirectory()
+        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
 
     // MARK: Pieces
@@ -333,7 +321,7 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
     /// A row with a right-aligned last column: "Claude ……… 688 MB". With a
     /// `middle`, the first column is a fixed-width one (a port number) and
     /// the middle starts at the same place on every row.
-    private static func row(
+    static func row(
         _ leading: String, _ middle: String? = nil, trailing: String, dim: Bool = false
     ) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
@@ -440,10 +428,15 @@ final class KeepOpenItem: NSMenuItem {
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func setTitle(_ title: String) {
+        self.title = title
+        (view as? KeepOpenRowView)?.title = title
+    }
 }
 
 private final class KeepOpenRowView: NSView {
-    private let title: String
+    var title: String { didSet { needsDisplay = true } }
     private let symbolName: String
     private let isEnabled: Bool
     private let action: () -> Void
@@ -508,6 +501,92 @@ private final class KeepOpenRowView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard isEnabled else { return }
         action()
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// One port in the menu's checklist. Clicking ticks it without closing the
+/// menu, like a checkbox, so several can be chosen and stopped at once.
+final class PortCheckRowView: NSView {
+    let port: ListeningPort
+    var isChecked: Bool { didSet { needsDisplay = true } }
+    private let onToggle: (Bool) -> Void
+
+    private static let height: CGFloat = 24
+    private static let checkX: CGFloat = 14
+    private static let portX: CGFloat = 38
+    private static let titleX: CGFloat = 92
+    private static let font = NSFont.menuFont(ofSize: 0)
+    private static let portFont = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+    private static let tagFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+
+    /// The program kind shown on the right: "Uvicorn", "Docker", "Python".
+    private var kindLabel: String? {
+        port.details.analysis.framework ?? port.details.analysis.runtime?.rawValue
+    }
+
+    init(port: ListeningPort, isChecked: Bool, onToggle: @escaping (Bool) -> Void) {
+        self.port = port
+        self.isChecked = isChecked
+        self.onToggle = onToggle
+        let titleWidth = (port.summary as NSString).size(withAttributes: [.font: Self.font]).width
+        let tagWidth = ((port.details.analysis.framework ?? port.details.analysis.runtime?.rawValue ?? "") as NSString)
+            .size(withAttributes: [.font: Self.tagFont]).width
+        let width = min(560, max(300, Self.titleX + titleWidth + 28 + tagWidth + 16))
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: Self.height))
+        autoresizingMask = [.width]
+        setAccessibilityRole(.checkBox)
+        setAccessibilityLabel("Port \(port.port), \(port.summary)")
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private var isHighlighted: Bool { enclosingMenuItem?.isHighlighted == true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let highlighted = isHighlighted
+        if highlighted {
+            NSColor.selectedContentBackgroundColor.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 0), xRadius: 5, yRadius: 5).fill()
+        }
+        let primary: NSColor = highlighted ? .selectedMenuItemTextColor : .labelColor
+        let secondary: NSColor = highlighted ? .selectedMenuItemTextColor.withAlphaComponent(0.8) : .secondaryLabelColor
+
+        let symbolName = isChecked ? "checkmark.circle.fill" : "circle"
+        let symbolColor: NSColor = highlighted ? .selectedMenuItemTextColor
+            : isChecked ? .controlAccentColor : .tertiaryLabelColor
+        if let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+                .applying(.init(paletteColors: [symbolColor]))) {
+            let size = symbol.size
+            symbol.draw(in: NSRect(x: Self.checkX + (16 - size.width) / 2, y: (bounds.height - size.height) / 2,
+                                   width: size.width, height: size.height))
+        }
+
+        func draw(_ text: String, font: NSFont, color: NSColor, x: CGFloat, maxX: CGFloat, alignRight: Bool = false) {
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byTruncatingMiddle
+            style.alignment = alignRight ? .right : .left
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: style]
+            let height = (text as NSString).size(withAttributes: attributes).height
+            (text as NSString).draw(in: NSRect(x: x, y: (bounds.height - height) / 2, width: max(0, maxX - x), height: height),
+                                    withAttributes: attributes)
+        }
+
+        draw(String(port.port), font: Self.portFont, color: primary, x: Self.portX, maxX: Self.titleX - 6)
+        var titleEnd = bounds.width - 16
+        if let tag = kindLabel {
+            let tagWidth = (tag as NSString).size(withAttributes: [.font: Self.tagFont]).width
+            draw(tag, font: Self.tagFont, color: secondary, x: bounds.width - 16 - tagWidth, maxX: bounds.width - 16)
+            titleEnd -= tagWidth + 14
+        }
+        draw(port.summary, font: Self.font, color: primary, x: Self.titleX, maxX: titleEnd)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        isChecked.toggle()
+        onToggle(isChecked)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

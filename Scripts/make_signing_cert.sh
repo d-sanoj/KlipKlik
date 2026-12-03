@@ -2,7 +2,7 @@
 # Creates a self-signed code-signing certificate, "KlipKlik Local Signing", in
 # the login keychain, and trusts it for code signing on this Mac.
 #
-# Why: macOS ties Accessibility, Screen Recording and Full Disk Access to the
+# Why: macOS ties Accessibility and Screen Recording to the
 # app's signature. An ad-hoc signature changes on every build, so every rebuild
 # looks like a new app and every grant silently stops counting. Signed with
 # this certificate, every build has the same signature and grants survive.

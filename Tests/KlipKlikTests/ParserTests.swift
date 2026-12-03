@@ -2,39 +2,6 @@ import Foundation
 import Testing
 @testable import KlipKlik
 
-@Suite struct LsofParserTests {
-    @Test func readsProcessesAndPorts() {
-        let text = """
-        p963
-        crapportd
-        Lsanoj
-        f15
-        n*:53564
-        f16
-        n*:53564
-        p1191
-        cControlCenter
-        Lsanoj
-        f11
-        n127.0.0.1:7000
-        f13
-        n[::1]:5000
-        """
-        let ports = LsofParser.parse(text)
-        #expect(ports.map(\.port) == [5000, 7000, 53564])
-        #expect(ports.first?.command == "ControlCenter")
-        #expect(ports.first?.address == "[::1]")
-        #expect(ports.first?.isLocalOnly == true)
-        #expect(ports.last?.pid == 963)
-        #expect(ports.last?.isLocalOnly == false)
-    }
-
-    @Test func ignoresConnectionsAndJunk() {
-        let ports = LsofParser.parse("p1\ncnode\nn127.0.0.1:1->127.0.0.1:2\nnnot-a-port\n")
-        #expect(ports.isEmpty)
-    }
-}
-
 @Suite struct BrewOutdatedParserTests {
     @Test func readsFormulaeAndCasks() throws {
         let json = """
@@ -64,30 +31,6 @@ import Testing
     @Test func emptyAndBrokenOutput() {
         #expect(BrewOutdatedParser.parse(Data(#"{"formulae":[],"casks":[]}"#.utf8))?.isEmpty == true)
         #expect(BrewOutdatedParser.parse(Data("Error: no network".utf8)) == nil)
-    }
-}
-
-@Suite struct AppRemoverScriptTests {
-    @Test func quotesForTheShell() {
-        #expect(AppRemover.quote("/Library/It's Here") == "'/Library/It'\\''s Here'")
-        #expect(AppRemover.quote("$(rm -rf /)") == "'$(rm -rf /)'")
-    }
-
-    @Test func scriptMovesToTrashAndForgetsReceiptsOnce() {
-        let items = [
-            Leftover(url: URL(fileURLWithPath: "/Library/LaunchDaemons/com.x.helper.plist"),
-                     kind: .launchDaemon, strength: .exact, needsAdmin: true, size: 1),
-            Leftover(url: URL(fileURLWithPath: "/private/var/db/receipts/com.x.pkg.bom"),
-                     kind: .receipt(packageID: "com.x.pkg"), strength: .exact, needsAdmin: true, size: 1),
-            Leftover(url: URL(fileURLWithPath: "/private/var/db/receipts/com.x.pkg.plist"),
-                     kind: .receipt(packageID: "com.x.pkg"), strength: .exact, needsAdmin: true, size: 1)
-        ]
-        let script = AppRemover.script(for: items)
-        #expect(script.contains("launchctl bootout system '/Library/LaunchDaemons/com.x.helper.plist'"))
-        #expect(script.components(separatedBy: "pkgutil --forget 'com.x.pkg'").count == 2)
-        #expect(script.contains("/bin/mv -f '/Library/LaunchDaemons/com.x.helper.plist' '"))
-        #expect(script.contains("/.Trash/"))
-        #expect(!script.contains("rm "))
     }
 }
 
@@ -139,53 +82,5 @@ import Testing
 
     @Test func brokenOutput() {
         #expect(BrewInstalledParser.parse(Data("Error".utf8), outdated: []) == nil)
-    }
-}
-
-@Suite struct PrivacyRefusalTests {
-    @Test func recognisesMacOSProtection() {
-        let cocoa = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)
-        #expect(AppRemover.isPrivacyRefusal(cocoa))
-
-        let wrapped = NSError(
-            domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
-            userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))]
-        )
-        #expect(AppRemover.isPrivacyRefusal(wrapped))
-    }
-
-    @Test func otherFailuresAreNotProtection() {
-        let missing = NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError)
-        #expect(!AppRemover.isPrivacyRefusal(missing))
-        let busy = NSError(domain: NSPOSIXErrorDomain, code: Int(EBUSY))
-        #expect(!AppRemover.isPrivacyRefusal(busy))
-    }
-}
-
-@Suite struct LsofFileParserTests {
-    @Test func groupsFilesByProcess() {
-        let text = """
-        p501
-        cPreview
-        Lsanoj
-        f4
-        n/Volumes/Disk/photo.png
-        f5
-        n/Volumes/Disk/notes.txt
-        f6
-        n/Volumes/Disk/photo.png
-        p77
-        cmds_stores
-        Lroot
-        n/Volumes/Disk/.Spotlight-V100
-        p999
-        cKlipKlik
-        n/Volumes/Disk
-        """
-        let holders = LsofFileParser.parse(text, excluding: 999)
-        #expect(holders.map(\.pid) == [501, 77])
-        #expect(holders[0].command == "Preview")
-        #expect(holders[0].files == ["/Volumes/Disk/photo.png", "/Volumes/Disk/notes.txt"])
-        #expect(holders[1].user == "root")
     }
 }

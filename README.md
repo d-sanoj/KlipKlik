@@ -25,7 +25,11 @@ pointer is — type to search, ↩ to paste.
 - **Strip formatting** — paste as plain text, with a one-off override while choosing.
 - **Colour picker** — sample any pixel on screen, get `#RRGGBB` on the clipboard.
 - **Screen text grab** — drag a box over anything readable and copy the *text*, indentation and blank lines intact.
-- **⌘ X in Finder** — Windows-style cut and move for files.
+- **Scrolling screenshots** — one tall picture of a whole web page, chat or document, copied or saved.
+- **Clean links** — tracking parameters stripped from copied links, with a one-click restore.
+- **⌘ X in Finder** — Windows-style cut and move for files; ⌘ V a copied picture into a folder to save it as a PNG.
+- **Ports** — every program listening on a port, with the project, file, command and git branch behind it. [More below](#ports).
+- **Homebrew** — outdated packages at a glance, updated from the menu bar.
 - **Menu bar clock** — the time in any zone in the world, with its country's flag.
 - **Ignored apps** — per-app opt-out; password managers are skipped automatically.
 - **Pinned items persist** — kept encrypted on disk until you clear them; everything else is wiped on quit.
@@ -145,6 +149,47 @@ needs no permission at all.
 Shelves are **not** kept after quitting unless you turn that on in
 **Settings ▸ Shelf**. The reason is in the next section.
 
+## Ports
+
+**Menu bar ▸ Ports** and **Settings ▸ Ports** list every program of yours that
+is listening for connections. You see what is behind each port, not just a
+process name:
+
+| | |
+| --- | --- |
+| **Project** | Found by walking up from the file being run to its `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `Gemfile`… and named the way that file names it |
+| **File** | The script or module actually running — `app/main.py` for `uvicorn app.main:app`, `src/index.js` for `nodemon src/index.js`, `manage.py runserver` for Django |
+| **Framework** | Uvicorn, Gunicorn, Flask, Django, Streamlit, Vite, Next.js, Angular, Rails, Spring Boot, PostgreSQL, Redis, Ollama and many more |
+| **Git branch** | Read from `.git/HEAD`, worktrees included |
+| **Command** | The full command line, copyable, and the working folder |
+| **Environment** | The Python virtualenv or conda env in use, and `NODE_ENV` / `RAILS_ENV` / Django settings |
+| **Started from** | The app and shell it was launched in — *iTerm2 › zsh › npm* — and when |
+| **Docker** | For ports Docker, OrbStack or Colima forward: the container, its image, and the Compose project folder |
+| **Usage** | Memory and CPU time, workers sharing the socket, and whether it is reachable from the network or only this Mac |
+
+From a row you can open it in the browser, reveal or open the project (Finder,
+Terminal or your editor), copy the command, or stop it. Gunicorn and Uvicorn
+workers are folded into their parent, so stopping the server stops them too.
+
+To stop several at once, tick them in the menu bar list and choose **Stop N
+Ports…**, or select them in Settings (⌘-click, ⇧-click) and press ⌘⌫. Each port
+is stopped the way that keeps it stopped:
+
+- a `brew services` job (Ollama, PostgreSQL, Redis…) with `brew services stop`, since
+  launchd would restart it the moment it is killed;
+- another background job of yours with `launchctl bootout`;
+- a server an app runs, by quitting that app;
+- anything else with a normal quit, then Force Quit if it does not exit.
+
+A second later the ports are checked again, and any that something started
+again is reported, not shown as stopped.
+
+Sockets are read straight from the kernel through `libproc` rather than by
+running `lsof`, so a scan takes about a millisecond and the page keeps itself
+current every few seconds while it is open. Only the environment variables
+listed above are ever read; the rest of a process's environment, where API keys
+live, is skipped.
+
 ## Storage and privacy
 
 Clipboard content is held in memory for five minutes after being copied, then
@@ -199,6 +244,7 @@ bytes staged for shelves — and clears each independently.
 | `⌥ P` | Pin / unpin |
 | `⌥ S` | Put the selected item's files on a shelf |
 | `⌥ ⌘ S` | New shelf |
+| `⇧ ⌥ ⌘ S` | In Finder: put the selected files on a shelf |
 | `⌘ A` | Select all files on the focused shelf |
 | `⌘ ⌫` | Delete item |
 | `⌥ ⌘ ⌫` | Clear history (keeps pinned) |
@@ -213,8 +259,10 @@ bytes staged for shelves — and clears each independently.
 | `⇧ ⌘ C` | — |
 | Double-tap ⌘, auto-paste, ⌘ X cut-and-move | Accessibility |
 | Shelf "Move to Front Finder Window" | Accessibility |
+| Pasting a picture into Finder as a file | Accessibility |
 | Shelves, the drop target, drag in and out | — |
-| Screen text grab | Screen Recording |
+| Screen text grab, scrolling screenshots | Screen Recording |
+| Ports, Homebrew | — |
 
 Grant them in **System Settings ▸ Privacy & Security**.
 
@@ -242,8 +290,11 @@ Sources/KlipKlik/
   AppDelegate.swift    Menu bar item, clock, status menu
   Core/                Clipboard monitor, history, capture tools, settings
   Core/Shelf/          Drag detection, shelf model, storage, file actions
+  Core/Ports/          Socket scan, process inspection, project and Docker lookup
+  Core/Extras/         Finder keys, link cleaning, scrolling capture, Homebrew
   UI/                  Popup, preferences, theme
   UI/Shelf/            Shelf windows, drop target, tiles, drag source
+  UI/Tools/            Ports and Homebrew pages
   Models/              Clipboard item capture and classification
 Scripts/
   build_app.sh         Compile and assemble the .app
