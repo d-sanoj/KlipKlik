@@ -288,3 +288,89 @@ import Testing
         #expect(MenuBarTools.uptime(since: now.addingTimeInterval(-76 * 3600), now: now) == "3 d 4 h")
     }
 }
+
+@Suite struct PortStopperTests {
+    @Test func readsLaunchctlList() {
+        let text = "PID\tStatus\tLabel\n-\t0\tcom.apple.SafariHistoryServiceAgent\n50690\t0\tsh.brew.ollama\n688\t0\tcom.apple.rapportd\n"
+        let labels = PortStopper.parseLaunchctlList(text)
+        #expect(labels[50690] == "sh.brew.ollama")
+        #expect(labels[688] == "com.apple.rapportd")
+        #expect(labels.count == 2)
+    }
+
+    @Test func namesHomebrewServices() {
+        #expect(PortStopper.homebrewService(fromLabel: "sh.brew.ollama") == "ollama")
+        #expect(PortStopper.homebrewService(fromLabel: "homebrew.mxcl.postgresql@16") == "postgresql@16")
+        #expect(PortStopper.homebrewService(fromLabel: "com.docker.helper") == nil)
+    }
+
+    private func port(_ number: Int, pid: Int32, parent: Int32 = 1) -> ListeningPort {
+        var details = ProcessDetails()
+        details.parentPID = parent
+        return ListeningPort(port: number, pid: pid, command: "ollama", user: "me",
+                             addresses: ["127.0.0.1"], workerPIDs: [], details: details)
+    }
+
+    @Test func launchdJobsAreStoppedThroughTheirSupervisor() {
+        let labels: [Int32: String] = [50690: "sh.brew.ollama", 688: "com.apple.rapportd", 77: "com.example.agent"]
+        #expect(PortStopper.supervisor(of: port(11434, pid: 50690), launchdLabels: labels)
+                == .homebrew(service: "ollama", label: "sh.brew.ollama"))
+        #expect(PortStopper.supervisor(of: port(7000, pid: 688), launchdLabels: labels) == .system(name: "ollama"))
+        #expect(PortStopper.supervisor(of: port(9000, pid: 77), launchdLabels: labels) == .launchd(label: "com.example.agent"))
+        #expect(PortStopper.supervisor(of: port(3000, pid: 4242, parent: 4000), launchdLabels: labels) == nil)
+    }
+
+    @Test func summaryNamesWhatCameBack() {
+        let target = PortStopper.Target(port: port(11434, pid: 1), supervisor: nil)
+        let other = PortStopper.Target(port: port(8000, pid: 2), supervisor: nil)
+        let text = PortStopFlow.summary([.init(target: target, result: .restarted(99)),
+                                         .init(target: other, result: .stopped)])
+        #expect(text.contains("Port 8000 is free"))
+        #expect(text.contains("Port 11434 came back"))
+    }
+}
+
+/// Stops a real server that something keeps restarting, and checks the
+/// result says so instead of claiming it stopped.
+@Suite(.serialized) struct LiveStopTests {
+    @Test func reportsAServerThatComesBack() throws {
+        let python = "/usr/bin/python3"
+        guard FileManager.default.isExecutableFile(atPath: python) else { return }
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("klipklik-stop-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        // A supervisor that restarts its server on the same port, like launchd.
+        try """
+        import socket, subprocess, sys, time
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+        open("port", "w").write(str(port))
+        code = "import http.server,socketserver;socketserver.TCPServer(('127.0.0.1',%d),http.server.SimpleHTTPRequestHandler).serve_forever()" % port
+        while True:
+            subprocess.call([sys.executable, "-c", code]); time.sleep(0.1)
+        """.write(to: root.appendingPathComponent("keeper.py"), atomically: true, encoding: .utf8)
+        let keeper = Process()
+        keeper.executableURL = URL(fileURLWithPath: python)
+        keeper.arguments = ["keeper.py"]
+        keeper.currentDirectoryURL = root
+        try keeper.run()
+        defer { keeper.terminate() }
+
+        var port = 0
+        var target: ListeningPort?
+        for _ in 0..<40 where target == nil {
+            Thread.sleep(forTimeInterval: 0.25)
+            port = Int((try? String(contentsOf: root.appendingPathComponent("port"), encoding: .utf8)) ?? "") ?? 0
+            target = Ports.snapshot().first { $0.port == port }
+        }
+        let server = try #require(target)
+        let finished = DispatchSemaphore(value: 0)
+        var outcomes: [PortStopper.Outcome] = []
+        PortStopper.stop([PortStopper.Target(port: server, supervisor: nil)]) { outcomes = $0; finished.signal() }
+        while finished.wait(timeout: .now()) == .timedOut { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+        guard case .restarted(let pid)? = outcomes.first?.result else {
+            Issue.record("expected .restarted, got \(String(describing: outcomes.first?.result))")
+            return
+        }
+        #expect(pid != server.pid)
+    }
+}

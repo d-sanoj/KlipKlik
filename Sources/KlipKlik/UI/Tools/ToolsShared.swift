@@ -117,71 +117,127 @@ extension ToolsAlert {
     }
 }
 
-/// Stops a process the user picked, the same way everywhere: ask first, ask it
-/// to quit, offer to force it if it lingers, and offer the administrator route
-/// when it belongs to someone else.
-enum ProcessStopper {
-    /// - Parameter done: a line describing the outcome, and whether the
-    ///   process is gone.
-    static func stop(pid: Int32, name: String, reason: String, stoppedMessage: String,
-                     done: @escaping (String, Bool) -> Void) {
+/// Stopping ports from the page or the menu: one confirmation for however
+/// many were chosen, then the follow-ups — force what lingered, the password
+/// route for another user's processes — and one line saying how it went.
+enum PortStopFlow {
+    static func stop(_ ports: [ListeningPort], done: @escaping (String) -> Void) {
+        guard !ports.isEmpty else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let targets = PortStopper.targets(for: ports)
+            DispatchQueue.main.async { confirm(targets, done: done) }
+        }
+    }
+
+    private static func label(_ port: ListeningPort) -> String {
+        "\(port.port)  \(port.summary)"
+    }
+
+    private static func confirm(_ targets: [PortStopper.Target], done: @escaping (String) -> Void) {
         let alert = NSAlert()
-        alert.messageText = "Stop \(name) (PID \(pid))?"
-        alert.informativeText = reason + " Unsaved work in it may be lost."
-        alert.addButton(withTitle: "Stop")
+        if targets.count == 1, let target = targets.first {
+            alert.messageText = "Stop \(target.port.details.appName ?? target.port.command) on port \(target.port.port)?"
+            alert.informativeText = [target.port.summary, target.supervisor?.plan, "Unsaved work in it may be lost."]
+                .compactMap { $0 }.joined(separator: "\n\n")
+        } else {
+            alert.messageText = "Stop \(targets.count) ports?"
+            let lines = targets.prefix(12).map { target -> String in
+                "• " + label(target.port) + (target.supervisor.map { "\n   " + $0.plan } ?? "")
+            }
+            let more = targets.count > 12 ? ["…and \(targets.count - 12) more."] : []
+            alert.informativeText = (lines + more + ["", "Unsaved work in them may be lost."]).joined(separator: "\n")
+        }
+        alert.addButton(withTitle: targets.count == 1 ? "Stop" : "Stop \(targets.count)")
         alert.addButton(withTitle: "Cancel")
         ToolsAlert.confirm(alert) { confirmed in
-            if confirmed { send(pid: pid, name: name, force: false, stoppedMessage: stoppedMessage, done: done) }
+            guard confirmed else { return }
+            PortStopper.stop(targets) { outcomes in follow(up: outcomes, forced: false, done: done) }
         }
     }
 
-    private static func send(pid: Int32, name: String, force: Bool, stoppedMessage: String,
-                             done: @escaping (String, Bool) -> Void) {
-        Ports.stop(pid: pid, force: force) { result in
-            handle(result, pid: pid, name: name, wasForced: force, stoppedMessage: stoppedMessage, done: done)
-        }
-    }
-
-    private static func handle(_ result: Ports.StopResult, pid: Int32, name: String, wasForced: Bool,
-                               stoppedMessage: String, done: @escaping (String, Bool) -> Void) {
-        switch result {
-        case .stopped:
-            done(stoppedMessage, true)
-        case .stillRunning:
-            guard !wasForced else {
-                done("\(name) is still running.", false)
-                return
-            }
+    private static func follow(up outcomes: [PortStopper.Outcome], forced: Bool, done: @escaping (String) -> Void) {
+        let lingering = outcomes.filter { $0.result == .stillRunning }
+        if !forced, !lingering.isEmpty {
             let alert = NSAlert()
-            alert.messageText = "\(name) did not stop"
-            alert.informativeText = "Force it to quit? It gets no chance to clean up."
+            alert.messageText = lingering.count == 1
+                ? "\(lingering[0].target.port.command) did not stop"
+                : "\(lingering.count) programs did not stop"
+            alert.informativeText = "Force them to quit? They get no chance to clean up.\n\n"
+                + lingering.map { "• " + label($0.target.port) }.joined(separator: "\n")
             alert.addButton(withTitle: "Force Quit")
             alert.addButton(withTitle: "Cancel")
             ToolsAlert.confirm(alert) { confirmed in
-                if confirmed {
-                    send(pid: pid, name: name, force: true, stoppedMessage: stoppedMessage, done: done)
+                guard confirmed else { return done(summary(outcomes)) }
+                PortStopper.stop(lingering.map(\.target), force: true) { forcedOutcomes in
+                    follow(up: merge(outcomes, forcedOutcomes), forced: true, done: done)
                 }
             }
-        case .notPermitted:
+            return
+        }
+
+        let refused = outcomes.filter { $0.result == .notPermitted }
+        if !refused.isEmpty {
             let alert = NSAlert()
-            alert.messageText = "\(name) belongs to another user"
-            alert.informativeText = "Stopping it needs an administrator password."
+            alert.messageText = refused.count == 1
+                ? "\(refused[0].target.port.command) belongs to another user"
+                : "\(refused.count) programs belong to another user"
+            alert.informativeText = "Stopping them needs an administrator password."
             alert.addButton(withTitle: "Stop as Administrator")
             alert.addButton(withTitle: "Cancel")
             ToolsAlert.confirm(alert) { confirmed in
-                guard confirmed else { return }
-                Ports.stopAsAdministrator(pid: pid) { result in
-                    if case .notPermitted = result {
-                        done("Not stopped: no password given.", false)
-                    } else {
-                        handle(result, pid: pid, name: name, wasForced: true,
-                               stoppedMessage: stoppedMessage, done: done)
+                guard confirmed else { return done(summary(outcomes)) }
+                PortStopper.stopAsAdministrator(refused.map(\.target.port.pid)) { ok, problem in
+                    let updated = outcomes.map { outcome in
+                        outcome.result == .notPermitted
+                            ? PortStopper.Outcome(target: outcome.target, result: ok ? .stopped : .failed(problem ?? "Not stopped."))
+                            : outcome
                     }
+                    done(summary(updated))
                 }
             }
-        case .failed(let text):
-            done(text, false)
+            return
         }
+        done(summary(outcomes))
+    }
+
+    private static func merge(_ old: [PortStopper.Outcome], _ new: [PortStopper.Outcome]) -> [PortStopper.Outcome] {
+        let replaced = Dictionary(new.map { ($0.target, $0) }, uniquingKeysWith: { first, _ in first })
+        return old.map { replaced[$0.target] ?? $0 }
+    }
+
+    /// "Stopped 3 ports. Port 5000 came back: macOS starts AirPlay Receiver again."
+    static func summary(_ outcomes: [PortStopper.Outcome]) -> String {
+        var parts: [String] = []
+        let stopped = outcomes.filter { $0.result == .stopped }
+        if stopped.count == 1, let only = stopped.first {
+            parts.append("Stopped \(only.target.port.details.appName ?? only.target.port.command). "
+                + "Port \(only.target.port.port) is free.")
+        } else if !stopped.isEmpty {
+            parts.append("Stopped \(stopped.count) ports: "
+                + stopped.map { String($0.target.port.port) }.joined(separator: ", ") + ".")
+        }
+        for outcome in outcomes {
+            let port = outcome.target.port
+            switch outcome.result {
+            case .restarted(let pid):
+                let why: String
+                switch outcome.target.supervisor {
+                case .system?: why = "macOS starts it again"
+                case nil: why = "something restarted it (PID \(pid))"
+                default: why = "it was restarted (PID \(pid))"
+                }
+                parts.append("Port \(port.port) came back: \(why).")
+            case .stillRunning:
+                parts.append("\(port.command) on port \(port.port) is still running.")
+            case .notPermitted:
+                parts.append("\(port.command) on port \(port.port) was not stopped.")
+            case .failed(let text):
+                parts.append("Port \(port.port): \(text)")
+            case .stopped:
+                break
+            }
+        }
+        return parts.isEmpty ? "Nothing was stopped." : parts.joined(separator: " ")
     }
 }
 

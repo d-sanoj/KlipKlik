@@ -171,6 +171,19 @@ From a row you can open it in the browser, reveal or open the project (Finder,
 Terminal or your editor), copy the command, or stop it. Gunicorn and Uvicorn
 workers are folded into their parent, so stopping the server stops them too.
 
+To stop several at once, tick them in the menu bar list and choose **Stop N
+Ports…**, or select them in Settings (⌘-click, ⇧-click) and press ⌘⌫. Each port
+is stopped the way that keeps it stopped:
+
+- a `brew services` job (Ollama, PostgreSQL, Redis…) with `brew services stop`, since
+  launchd would restart it the moment it is killed;
+- another background job of yours with `launchctl bootout`;
+- a server an app runs, by quitting that app;
+- anything else with a normal quit, then Force Quit if it does not exit.
+
+A second later the ports are checked again, and any that something started
+again is reported, not shown as stopped.
+
 Sockets are read straight from the kernel through `libproc` rather than by
 running `lsof`, so a scan takes about a millisecond and the page keeps itself
 current every few seconds while it is open. Only the environment variables

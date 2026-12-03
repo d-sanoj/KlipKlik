@@ -10,7 +10,7 @@ final class PortsModel: ObservableObject {
     @Published private(set) var hasLoaded = false
     @Published var query = ""
     @Published var message: String?
-    @Published var selection: ListeningPort.ID?
+    @Published var selection = Set<ListeningPort.ID>()
 
     private var timer: Timer?
     private var watchers = 0
@@ -23,9 +23,8 @@ final class PortsModel: ObservableObject {
         }
     }
 
-    var selected: ListeningPort? {
-        guard let selection else { return nil }
-        return ports.first { $0.id == selection }
+    var selected: [ListeningPort] {
+        ports.filter { selection.contains($0.id) }
     }
 
     func refresh() {
@@ -60,17 +59,15 @@ final class PortsModel: ObservableObject {
         timer = nil
     }
 
-    func stop(_ port: ListeningPort) {
-        let workers = port.workerPIDs.isEmpty ? "" : " and its \(port.workerPIDs.count) worker"
-            + (port.workerPIDs.count == 1 ? "" : "s")
-        let what = port.details.project.map { " for \($0.name)" } ?? ""
-        ProcessStopper.stop(
-            pid: port.pid, name: port.command,
-            reason: "It is listening on port \(port.port)\(what)\(workers).",
-            stoppedMessage: "Stopped \(port.command). Port \(port.port) is free."
-        ) { [weak self] message, stopped in
+    func stop(_ port: ListeningPort) { stop([port]) }
+
+    /// Stops all of them after one confirmation, each the right way for
+    /// whatever keeps it running.
+    func stop(_ ports: [ListeningPort]) {
+        PortStopFlow.stop(ports) { [weak self] message in
             self?.message = message
-            if stopped { self?.refresh() }
+            self?.selection.removeAll()
+            self?.refresh()
         }
     }
 }
@@ -150,11 +147,25 @@ struct PortsView: View {
                     .frame(minHeight: 200, idealHeight: 290, maxHeight: .infinity)
             }
 
-            if model.message != nil {
+            if model.message != nil || !model.selection.isEmpty {
                 ToolActionBar {
-                    ToolMessage(text: model.message)
+                    if let message = model.message {
+                        ToolMessage(text: message)
+                    } else {
+                        Text("\(model.selected.count) selected").foregroundStyle(.secondary)
+                    }
                 } trailing: {
-                    Button("Dismiss") { model.message = nil }.controlSize(.small)
+                    if model.message != nil {
+                        Button("Dismiss") { model.message = nil }.controlSize(.small)
+                    }
+                    if !model.selected.isEmpty {
+                        Button(role: .destructive) {
+                            model.stop(model.selected)
+                        } label: {
+                            Text(model.selected.count == 1 ? "Stop" : "Stop \(model.selected.count) Ports")
+                        }
+                        .keyboardShortcut(.delete, modifiers: .command)
+                    }
                 }
             }
         }
@@ -228,16 +239,14 @@ struct PortsView: View {
                     Text(String(port.pid)).monospacedDigit().foregroundStyle(.secondary)
                 }
                 .width(56)
-                TableColumn("") { port in
-                    Button("Stop") { model.stop(port) }
-                        .controlSize(.small)
-                }
-                .width(52)
             }
             .tableStyle(.inset(alternatesRowBackgrounds: true))
             .contextMenu(forSelectionType: ListeningPort.ID.self) { ids in
-                if let id = ids.first, let port = model.ports.first(where: { $0.id == id }) {
+                let chosen = model.ports.filter { ids.contains($0.id) }
+                if chosen.count == 1, let port = chosen.first {
                     PortMenuContent(port: port, model: model)
+                } else if chosen.count > 1 {
+                    Button("Stop \(chosen.count) Ports…") { model.stop(chosen) }
                 }
             } primaryAction: { ids in
                 if let id = ids.first, let port = model.ports.first(where: { $0.id == id }) {
@@ -249,14 +258,30 @@ struct PortsView: View {
 
     @ViewBuilder
     private var details: some View {
-        if let port = model.selected {
+        if model.selected.count == 1, let port = model.selected.first {
             PortDetailView(port: port, model: model)
+        } else if model.selected.count > 1 {
+            VStack(spacing: 8) {
+                Text("\(model.selected.count) ports selected").font(.headline)
+                Text(model.selected.map { String($0.port) }.joined(separator: ", "))
+                    .font(.system(.callout, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Button(role: .destructive) {
+                    model.stop(model.selected)
+                } label: {
+                    Text("Stop \(model.selected.count) Ports…")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.background)
         } else {
             VStack(spacing: 6) {
                 Image(systemName: "sidebar.squares.left")
                     .font(.system(size: 22))
                     .foregroundStyle(.tertiary)
-                Text("Select a port to see the project, file and command behind it.")
+                Text("Select a port to see the project, file and command behind it. "
+                    + "⌘-click or ⇧-click to select several and stop them together.")
+                    .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                 Text("Double-click a port to open it in the browser.")
                     .font(.caption)

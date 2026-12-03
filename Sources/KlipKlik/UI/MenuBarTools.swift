@@ -23,6 +23,11 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
     private var homebrewItem: NSMenuItem?
     private var portsSignature: [String]?
     private var portsNeedFreshRows = false
+    /// Ports ticked in the menu, kept across rebuilds while it is open.
+    private var portSelection = Set<ListeningPort.ID>()
+    private var portRows: [PortCheckRowView] = []
+    private var stopSelectedItem: NSMenuItem?
+    private var selectAllItem: KeepOpenItem?
     /// Submenus on screen right now, so changes rebuild only what is visible.
     private var openMenus = Set<ObjectIdentifier>()
     private var cancellables = Set<AnyCancellable>()
@@ -192,142 +197,97 @@ final class MenuBarTools: NSObject, NSMenuDelegate {
     /// What the Ports menu shows, to tell a real change from a re-measure.
     private func portsMenuSignature() -> [String] {
         let model = tools.ports
-        return [String(model.hasLoaded)] + model.ports.prefix(30).map { "\($0.id) \($0.summary)" }
+        return [String(model.hasLoaded)] + model.ports.prefix(40).map { "\($0.id) \($0.summary)" }
     }
 
+    /// A checklist: click ports to tick them — the menu stays open — then
+    /// stop them together. Hovering a row shows everything about it.
     private func buildPorts(_ menu: NSMenu) {
         portsSignature = portsMenuSignature()
         let model = tools.ports
+        portRows = []
+        portSelection.formIntersection(model.ports.map(\.id))
+
         if !model.hasLoaded {
             menu.addItem(note("Listing ports…"))
         } else if model.ports.isEmpty {
             menu.addItem(note("Nothing is listening"))
         } else {
-            for port in model.ports.prefix(30) {
-                let item = NSMenuItem(title: port.command, action: nil, keyEquivalent: "")
-                item.image = Self.processIcon(port.pid)
-                item.attributedTitle = Self.portRow(port)
-                item.toolTip = port.details.commandLine.isEmpty ? nil : port.details.commandLine
-                item.submenu = portSubmenu(port)
+            for port in model.ports.prefix(40) {
+                let row = PortCheckRowView(port: port, isChecked: portSelection.contains(port.id)) { [weak self] checked in
+                    if checked { self?.portSelection.insert(port.id) } else { self?.portSelection.remove(port.id) }
+                    self?.updatePortActions()
+                }
+                let item = NSMenuItem(title: "\(port.port) \(port.summary)", action: nil, keyEquivalent: "")
+                item.view = row
+                item.toolTip = Self.portTooltip(port)
+                row.toolTip = item.toolTip
+                portRows.append(row)
                 menu.addItem(item)
             }
-            if model.ports.count > 30 {
-                menu.addItem(note("\(model.ports.count - 30) more in Settings"))
+            if model.ports.count > 40 {
+                menu.addItem(note("\(model.ports.count - 40) more in Settings"))
             }
+
+            menu.addItem(.separator())
+            let stop = ActionItem(title: "", symbol: "stop.circle") { [weak self] in
+                guard let self else { return }
+                let chosen = tools.ports.ports.filter { self.portSelection.contains($0.id) }
+                portSelection.removeAll()
+                tools.ports.stop(chosen)
+            }
+            stopSelectedItem = stop
+            menu.addItem(stop)
+            let toggleAll = KeepOpenItem(title: "Select All", symbol: "checklist", isEnabled: true) { [weak self] in
+                guard let self else { return }
+                let everything = Set(portRows.map(\.port.id))
+                portSelection = portSelection == everything ? [] : everything
+                for row in portRows { row.isChecked = portSelection.contains(row.port.id) }
+                updatePortActions()
+            }
+            selectAllItem = toggleAll
+            menu.addItem(toggleAll)
+            updatePortActions()
         }
 
         menu.addItem(.separator())
-        menu.addItem(ActionItem(title: "Open Ports…") { [weak self] in self?.openPage?(.ports) })
+        menu.addItem(ActionItem(title: "Open Ports…", symbol: "macwindow") { [weak self] in self?.openPage?(.ports) })
     }
 
-    /// Everything about one port, then what can be done with it.
-    private func portSubmenu(_ port: ListeningPort) -> NSMenu {
-        let submenu = NSMenu()
-        submenu.autoenablesItems = false
-        let details = port.details
+    /// The Stop and Select All rows follow the ticks, live, menu still open.
+    private func updatePortActions() {
+        let count = portSelection.count
+        stopSelectedItem?.title = count == 0 ? "Tick ports to stop them"
+            : count == 1 ? "Stop 1 Port…" : "Stop \(count) Ports…"
+        stopSelectedItem?.isEnabled = count > 0
+        let all = !portRows.isEmpty && count == portRows.count
+        selectAllItem?.setTitle(all ? "Select None" : "Select All")
+    }
 
-        var facts: [String] = []
-        if let container = details.container {
-            facts.append("Container: \(container.name) (\(container.image))")
-        }
+    /// Everything about a port, for the tooltip of its row.
+    static func portTooltip(_ port: ListeningPort) -> String {
+        let details = port.details
+        var lines = ["Port \(port.port) · \(details.appName ?? port.command) · PID \(port.pid)"]
+        if let container = details.container { lines.append("Container: \(container.name) (\(container.image))") }
         if let project = details.project {
-            facts.append("Project: \(project.name)" + (project.gitBranch.map { " on \($0)" } ?? ""))
-            facts.append(Self.abbreviated(project.root))
+            lines.append("Project: \(project.name)" + (project.gitBranch.map { " (\($0))" } ?? ""))
+            lines.append("Folder: \(abbreviated(project.root))")
+        } else if let folder = PortActions.folder(of: port) {
+            lines.append("Folder: \(abbreviated(folder))")
         }
-        if let entry = details.relativeEntry ?? details.analysis.entryPath.map(Self.abbreviated) {
-            facts.append("File: \(entry)")
+        if let entry = details.relativeEntry ?? details.analysis.entryPath.map(abbreviated) {
+            lines.append("File: \(entry)")
         }
-        if let running = details.analysis.entryDisplay {
-            facts.append("Running: \(Self.clipped(running, 60))")
+        if let framework = details.analysis.framework ?? details.analysis.runtime?.rawValue {
+            lines.append("Runs: \(framework)" + (details.analysis.runtimeVersion.map { " \($0)" } ?? ""))
         }
-        if details.project == nil, let cwd = details.workingDirectory, cwd != "/" {
-            facts.append("Folder: \(Self.abbreviated(cwd))")
-        }
-        if let framework = details.analysis.framework {
-            facts.append([framework, details.analysis.runtime?.rawValue, details.analysis.runtimeVersion]
-                .compactMap { $0 }.joined(separator: " · "))
-        }
-        if let venv = details.virtualEnvironment {
-            facts.append("Environment: \(Self.abbreviated(venv))")
-        }
-        if !details.arguments.isEmpty {
-            facts.append("Command: \(Self.clipped(details.commandLine, 70))")
-        }
-        if let chain = details.launchChain {
-            facts.append("Started from \(Self.clipped(chain, 50))")
-        }
+        if !details.arguments.isEmpty { lines.append("Command: \(clipped(details.commandLine, 120))") }
         if let start = details.startDate {
-            facts.append("Running for \(Self.uptime(since: start))"
-                + (details.residentBytes.map { " · \(formattedBytes(Int64($0))) memory" } ?? ""))
+            lines.append("Up \(uptime(since: start))"
+                + (details.residentBytes.map { " · \(formattedBytes(Int64($0)))" } ?? ""))
         }
-        facts.append("PID \(port.pid)" + (port.workerPIDs.isEmpty ? "" : " + \(port.workerPIDs.count) workers")
-            + " · " + (port.isLocalOnly ? "This Mac only" : "Reachable from the network"))
-        for fact in facts { submenu.addItem(note(fact)) }
-
-        submenu.addItem(.separator())
-        submenu.addItem(ActionItem(title: "Open in Browser", symbol: "safari") { PortActions.openInBrowser(port) })
-        if let folder = PortActions.folder(of: port) {
-            submenu.addItem(ActionItem(title: "Reveal Project in Finder", symbol: "folder") {
-                PortActions.reveal(folder)
-            })
-            if let editor = PortActions.editor {
-                submenu.addItem(ActionItem(title: "Open in \(editor.name)", symbol: "chevron.left.forwardslash.chevron.right") {
-                    PortActions.openInEditor(folder)
-                })
-            }
-        }
-        if !details.arguments.isEmpty {
-            submenu.addItem(ActionItem(title: "Copy Command", symbol: "doc.on.doc") {
-                PortActions.copy(details.commandLine)
-            })
-        }
-        submenu.addItem(ActionItem(title: "Show Details…", symbol: "info.circle") { [weak self] in
-            self?.tools.ports.selection = port.id
-            self?.openPage?(.ports)
-        })
-        submenu.addItem(.separator())
-        submenu.addItem(ActionItem(title: "Stop \(port.command)…", symbol: "stop.circle") { [weak self] in
-            self?.tools.ports.stop(port)
-        })
-        return submenu
-    }
-
-    /// A port's row, readable without opening anything:
-    ///
-    ///     8000   Python · Uvicorn                      This Mac
-    ///            billing-api · app/main.py  ⎇ feature/invoices
-    ///            ~/code/billing-api · up 2 h 5 min · 142 MB
-    static func portRow(_ port: ListeningPort) -> NSAttributedString {
-        let details = port.details
-        var program = [details.appName ?? port.command]
-        if let kind = details.analysis.framework ?? details.analysis.runtime?.rawValue,
-           kind.caseInsensitiveCompare(program[0]) != .orderedSame {
-            program.append(kind)
-        }
-        let text = NSMutableAttributedString(attributedString: row(
-            String(port.port), clipped(program.joined(separator: " · "), 30),
-            trailing: port.isLocalOnly ? "This Mac" : "Network"
-        ))
-
-        var what = clipped(port.summary, 52)
-        if let branch = details.project?.gitBranch { what += "   ⎇ " + clipped(branch, 24) }
-        var meta: [String] = []
-        if let folder = PortActions.folder(of: port) { meta.append(clipped(abbreviated(folder), 42)) }
-        if let start = details.startDate { meta.append("up " + uptime(since: start)) }
-        if let memory = details.residentBytes { meta.append(formattedBytes(Int64(memory))) }
-
-        let indent = NSMutableParagraphStyle()
-        indent.firstLineHeadIndent = 58
-        indent.headIndent = 58
-        indent.lineBreakMode = .byTruncatingMiddle
-        let small = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
-        for (line, color) in [(what, NSColor.secondaryLabelColor), (meta.joined(separator: " · "), .tertiaryLabelColor)]
-        where !line.isEmpty {
-            text.append(NSAttributedString(string: "\n" + line, attributes: [
-                .font: small, .foregroundColor: color, .paragraphStyle: indent
-            ]))
-        }
-        return text
+        lines.append(port.isLocalOnly ? "Reachable from this Mac only" : "Reachable from the network")
+        return lines.joined(separator: "\n")
     }
 
     /// "4 min", "2 h 5 min", "3 d 4 h".
@@ -468,10 +428,15 @@ final class KeepOpenItem: NSMenuItem {
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func setTitle(_ title: String) {
+        self.title = title
+        (view as? KeepOpenRowView)?.title = title
+    }
 }
 
 private final class KeepOpenRowView: NSView {
-    private let title: String
+    var title: String { didSet { needsDisplay = true } }
     private let symbolName: String
     private let isEnabled: Bool
     private let action: () -> Void
@@ -536,6 +501,92 @@ private final class KeepOpenRowView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard isEnabled else { return }
         action()
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// One port in the menu's checklist. Clicking ticks it without closing the
+/// menu, like a checkbox, so several can be chosen and stopped at once.
+final class PortCheckRowView: NSView {
+    let port: ListeningPort
+    var isChecked: Bool { didSet { needsDisplay = true } }
+    private let onToggle: (Bool) -> Void
+
+    private static let height: CGFloat = 24
+    private static let checkX: CGFloat = 14
+    private static let portX: CGFloat = 38
+    private static let titleX: CGFloat = 92
+    private static let font = NSFont.menuFont(ofSize: 0)
+    private static let portFont = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+    private static let tagFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+
+    /// The program kind shown on the right: "Uvicorn", "Docker", "Python".
+    private var kindLabel: String? {
+        port.details.analysis.framework ?? port.details.analysis.runtime?.rawValue
+    }
+
+    init(port: ListeningPort, isChecked: Bool, onToggle: @escaping (Bool) -> Void) {
+        self.port = port
+        self.isChecked = isChecked
+        self.onToggle = onToggle
+        let titleWidth = (port.summary as NSString).size(withAttributes: [.font: Self.font]).width
+        let tagWidth = ((port.details.analysis.framework ?? port.details.analysis.runtime?.rawValue ?? "") as NSString)
+            .size(withAttributes: [.font: Self.tagFont]).width
+        let width = min(560, max(300, Self.titleX + titleWidth + 28 + tagWidth + 16))
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: Self.height))
+        autoresizingMask = [.width]
+        setAccessibilityRole(.checkBox)
+        setAccessibilityLabel("Port \(port.port), \(port.summary)")
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private var isHighlighted: Bool { enclosingMenuItem?.isHighlighted == true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let highlighted = isHighlighted
+        if highlighted {
+            NSColor.selectedContentBackgroundColor.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 0), xRadius: 5, yRadius: 5).fill()
+        }
+        let primary: NSColor = highlighted ? .selectedMenuItemTextColor : .labelColor
+        let secondary: NSColor = highlighted ? .selectedMenuItemTextColor.withAlphaComponent(0.8) : .secondaryLabelColor
+
+        let symbolName = isChecked ? "checkmark.circle.fill" : "circle"
+        let symbolColor: NSColor = highlighted ? .selectedMenuItemTextColor
+            : isChecked ? .controlAccentColor : .tertiaryLabelColor
+        if let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+                .applying(.init(paletteColors: [symbolColor]))) {
+            let size = symbol.size
+            symbol.draw(in: NSRect(x: Self.checkX + (16 - size.width) / 2, y: (bounds.height - size.height) / 2,
+                                   width: size.width, height: size.height))
+        }
+
+        func draw(_ text: String, font: NSFont, color: NSColor, x: CGFloat, maxX: CGFloat, alignRight: Bool = false) {
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byTruncatingMiddle
+            style.alignment = alignRight ? .right : .left
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: style]
+            let height = (text as NSString).size(withAttributes: attributes).height
+            (text as NSString).draw(in: NSRect(x: x, y: (bounds.height - height) / 2, width: max(0, maxX - x), height: height),
+                                    withAttributes: attributes)
+        }
+
+        draw(String(port.port), font: Self.portFont, color: primary, x: Self.portX, maxX: Self.titleX - 6)
+        var titleEnd = bounds.width - 16
+        if let tag = kindLabel {
+            let tagWidth = (tag as NSString).size(withAttributes: [.font: Self.tagFont]).width
+            draw(tag, font: Self.tagFont, color: secondary, x: bounds.width - 16 - tagWidth, maxX: bounds.width - 16)
+            titleEnd -= tagWidth + 14
+        }
+        draw(port.summary, font: Self.font, color: primary, x: Self.titleX, maxX: titleEnd)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        isChecked.toggle()
+        onToggle(isChecked)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
