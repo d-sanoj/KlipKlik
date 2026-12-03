@@ -56,19 +56,14 @@ struct SettingsView: View {
         Group {
             switch navigation.page {
             case .general: GeneralPane()
-            case .snippets: SnippetsPane()
             case .ignored: IgnoredAppsPane()
             case .storage: StoragePane(store: store)
             case .shelf: ShelfPane()
             case .finder: FinderPane()
             case .appearance: AppearancePane()
             case .shortcuts: ShortcutsPane()
-            case .uninstall: UninstallView(model: tools.uninstall)
-            case .leftovers: OrphanView(model: tools.leftovers)
-            case .cache: CacheView(model: tools.cache)
             case .homebrew: HomebrewView()
             case .ports: PortsView(model: tools.ports)
-            case .fileUsage: FileUsageView(model: tools.fileUsage)
             }
         }
         .navigationTitle(navigation.page.title)

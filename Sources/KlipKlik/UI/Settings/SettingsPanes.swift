@@ -115,91 +115,6 @@ struct GeneralPane: View {
     }
 }
 
-// MARK: - Snippets
-
-struct SnippetsPane: View {
-    @ObservedObject private var settings = Settings.shared
-    @ObservedObject private var store = SnippetStore.shared
-
-    var body: some View {
-        Pane {
-            Section {
-                Toggle(isOn: $settings.snippetsEnabled) {
-                    Text("Expand snippets as you type")
-                    Text("Type an abbreviation anywhere and it turns into the saved text. "
-                        + "{date}, {time} and {clipboard} are filled in. Password fields are never watched.")
-                }
-            }
-
-            Section {
-                if store.snippets.isEmpty {
-                    Text("No snippets yet. Start abbreviations with a symbol, like ;sig, "
-                        + "so they never fire in the middle of a word.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach($store.snippets) { $snippet in
-                    SnippetEditor(snippet: $snippet) {
-                        store.snippets.removeAll { $0.id == snippet.id }
-                    }
-                }
-            } header: {
-                HStack {
-                    Text("Snippets")
-                    Spacer()
-                    Button {
-                        store.snippets.append(Snippet(trigger: ";", text: ""))
-                    } label: {
-                        Label("Add Snippet", systemImage: "plus")
-                    }
-                    .buttonStyle(.borderless)
-                    .controlSize(.small)
-                }
-            }
-            .disabled(!settings.snippetsEnabled)
-        }
-    }
-}
-
-private struct SnippetEditor: View {
-    @Binding var snippet: Snippet
-    let onRemove: () -> Void
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            TextField("Abbreviation", text: $snippet.trigger)
-                .font(.system(.body, design: .monospaced))
-                .frame(width: 110)
-                .textFieldStyle(.roundedBorder)
-
-            VStack(alignment: .leading, spacing: 3) {
-                TextField("Expands to", text: $snippet.text, axis: .vertical)
-                    .lineLimit(1...6)
-                    .textFieldStyle(.roundedBorder)
-                if let problem {
-                    Text(problem).font(.caption).foregroundStyle(.orange)
-                }
-            }
-
-            Button(role: .destructive, action: onRemove) {
-                Image(systemName: "minus.circle.fill")
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.borderless)
-            .help("Delete this snippet")
-        }
-        .padding(.vertical, 2)
-    }
-
-    private var problem: String? {
-        if snippet.trigger.count < Snippet.minimumTriggerLength {
-            return "Abbreviations need at least two characters."
-        }
-        if snippet.text.isEmpty { return "Add the text it should expand to." }
-        return nil
-    }
-}
-
 // MARK: - Ignored apps
 
 struct IgnoredAppsPane: View {
@@ -457,10 +372,6 @@ struct FinderPane: View {
                     Text("Cut and paste files with ⌘X")
                     Text("⌘X marks the selection, ⌘V in another folder moves it.")
                 }
-                Toggle(isOn: $settings.finderRenameKey) {
-                    Text("Rename with F2")
-                    Text("As on Windows. Return still works too.")
-                }
                 Toggle(isOn: $settings.finderPasteImage) {
                     Text("Paste pictures as files")
                     Text("⌘V with a copied picture saves it into the open folder as a PNG. "
@@ -531,21 +442,16 @@ private extension ColorFormat.Components {
 
 struct ShortcutsPane: View {
     @ObservedObject private var permissions = PermissionStatus.shared
-    /// Re-read whenever KlipKlik comes back to the front — the grant is made
-    /// in System Settings.
-    @State private var hasFullDiskAccess = FullDiskAccess.isGranted
 
     private static let global: [(String, String)] = [
         ("Clipboard history", "⌘ ⌘"),
         ("Clipboard history, alternate", "⇧ ⌘ C"),
         ("New shelf", "⌥ ⌘ S"),
-        ("Start or stop the paste stack", "⌃ ⌥ ⌘ C"),
         ("Stop a scrolling screenshot", "esc")
     ]
 
     private static let finder: [(String, String)] = [
         ("Cut files", "⌘ X"),
-        ("Rename", "F2"),
         ("Send selection to a shelf", "⇧ ⌥ ⌘ S")
     ]
 
@@ -581,8 +487,7 @@ struct ShortcutsPane: View {
                     }
                 } label: {
                     Text("Accessibility")
-                    Text("Double-tap ⌘, auto-paste, cut and paste in Finder, the paste stack, "
-                        + "snippets and the Finder keys.")
+                    Text("Double-tap ⌘, auto-paste, cut and paste in Finder, and the Finder keys.")
                 }
                 LabeledContent {
                     HStack(spacing: 8) {
@@ -597,19 +502,6 @@ struct ShortcutsPane: View {
                     Text("Reading text and QR codes off the screen. "
                         + "The colour picker does not need it.")
                 }
-                LabeledContent {
-                    HStack(spacing: 8) {
-                        PermissionBadge(granted: hasFullDiskAccess)
-                        if !hasFullDiskAccess {
-                            Button("Allow…") { FullDiskAccess.requestByHand() }
-                        }
-                    }
-                } label: {
-                    Text("Full Disk Access")
-                    Text("Optional. Only needed to remove leftovers in other apps' protected "
-                        + "folders. macOS never asks for it: Allow opens the list and shows "
-                        + "KlipKlik in Finder — drag it in, switch it on, then reopen KlipKlik.")
-                }
             } header: {
                 Text("Permissions")
             } footer: {
@@ -618,9 +510,6 @@ struct ShortcutsPane: View {
                     + "Reset clears it; then switch it on again.")
                     .foregroundStyle(.secondary)
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            hasFullDiskAccess = FullDiskAccess.isGranted
         }
     }
 

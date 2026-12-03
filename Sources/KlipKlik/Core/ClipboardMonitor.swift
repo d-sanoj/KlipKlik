@@ -21,9 +21,6 @@ final class ClipboardMonitor {
 
     /// Strips trackers from a copied link before it is recorded.
     let linkCleaner = LinkCleaner()
-    /// Every copy that made it into history, after cleaning — the paste stack
-    /// collects from here.
-    var onCapture: ((ClipboardItem) -> Void)?
     /// Every change to the pasteboard, ours included — features that react to
     /// what is on the clipboard (Finder image paste) listen here instead of
     /// polling it again.
@@ -93,6 +90,5 @@ final class ClipboardMonitor {
             FileHandle.standardError.write(line.data(using: .utf8)!)
         }
         store.insert(item)
-        onCapture?(item)
     }
 }

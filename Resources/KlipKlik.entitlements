@@ -9,8 +9,8 @@
   macOS still asks the user once before KlipKlik may talk to Finder; the
   wording comes from NSAppleEventsUsageDescription in Info.plist.
 
-  Nothing else is needed: KlipKlik is not sandboxed, and Accessibility,
-  Screen Recording and Full Disk Access are granted by the user, not declared.
+  Nothing else is needed: KlipKlik is not sandboxed, and Accessibility and
+  Screen Recording are granted by the user, not declared.
 -->
 <plist version="1.0">
 <dict>

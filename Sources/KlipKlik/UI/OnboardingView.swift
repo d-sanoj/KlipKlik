@@ -33,9 +33,6 @@ struct OnboardingView: View {
     /// open* can be told apart from one that was already there.
     @State private var trustedAtOpen = AccessibilityPermission.isTrusted
     @State private var couldRecordAtOpen = TextGrab.isPermitted
-    /// Full Disk Access has no live status to observe, so it is re-read each
-    /// time KlipKlik comes back from System Settings.
-    @State private var hasFullDiskAccess = FullDiskAccess.isGranted
 
     private var palette: Palette { .resolve(colorScheme) }
 
@@ -70,7 +67,7 @@ struct OnboardingView: View {
 
             grant(
                 title: "Accessibility",
-                detail: "Double-tap ⌘, auto-paste, snippets, paste stack, Finder keys",
+                detail: "Double-tap ⌘, auto-paste, Finder cut and paste",
                 granted: isTrusted,
                 action: {
                     didAttemptGrant = true
@@ -88,20 +85,9 @@ struct OnboardingView: View {
                 }
             )
 
-            grant(
-                title: "Full Disk Access",
-                detail: "Optional — remove leftovers in other apps' protected folders",
-                granted: hasFullDiskAccess,
-                action: {
-                    didAttemptGrant = true
-                    FullDiskAccess.requestByHand()
-                }
-            )
-
-            Text("Screen Recording asks right here. Accessibility and Full Disk Access "
-                + "can only be switched on by you in System Settings — Allow opens the "
-                + "right page. For Full Disk Access, KlipKlik also appears in Finder: "
-                + "drag it into the list. All of them take effect after a relaunch.")
+            Text("Screen Recording asks right here. Accessibility can only be switched on "
+                + "by you in System Settings — Allow opens the right page. Both take effect "
+                + "after a relaunch.")
                 .font(.system(size: 11))
                 .foregroundStyle(palette.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -140,9 +126,6 @@ struct OnboardingView: View {
         // The status changes in System Settings, outside this window — see
         // `PermissionStatus`, which watches for the return trip. The window
         // controller starts and stops it.
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            hasFullDiskAccess = FullDiskAccess.isGranted
-        }
     }
 
     private var primaryButtonTitle: String {

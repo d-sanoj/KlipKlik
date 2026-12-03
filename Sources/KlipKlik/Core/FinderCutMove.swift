@@ -31,7 +31,7 @@ final class FinderCutMove {
     private var copyMonitor: Any?
     private var cutHotKey: CarbonHotKey?
     /// Whether this holds a claim on ⌘V with `PasteKeyRouter`, which owns the
-    /// key so the paste stack and Finder image paste can share it.
+    /// key so Finder image paste can share it.
     private var claimsPaste = false
     private static let routerOwner = "finderCutMove"
     private var isArmed = false {

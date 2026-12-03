@@ -135,13 +135,9 @@ final class Settings: ObservableObject {
         static let colorFormat = "colorFormat"
         static let historyMaxAge = "historyMaxAge"
         static let showSourceIcons = "showSourceIcons"
-        static let snippetsEnabled = "snippetsEnabled"
-        static let finderRenameKey = "finderRenameKey"
         static let finderPasteImage = "finderPasteImage"
         static let shelfKeepAfterDrag = "shelfKeepAfterDrag"
-        static let watchRemovedApps = "watchRemovedApps"
         static let brewAutoCheck = "brewAutoCheck"
-        static let cacheCleanerSkipped = "cacheCleanerSkipped"
         static let scrollCaptureAction = "scrollCaptureAction"
     }
 
@@ -285,16 +281,6 @@ final class Settings: ObservableObject {
         didSet { UserDefaults.standard.set(showSourceIcons, forKey: Key.showSourceIcons) }
     }
 
-    /// Typed abbreviations expand into their saved text.
-    @Published var snippetsEnabled: Bool {
-        didSet { UserDefaults.standard.set(snippetsEnabled, forKey: Key.snippetsEnabled) }
-    }
-
-    /// F2 starts renaming the selected item in Finder.
-    @Published var finderRenameKey: Bool {
-        didSet { UserDefaults.standard.set(finderRenameKey, forKey: Key.finderRenameKey) }
-    }
-
     /// ⌘V in Finder with a copied picture saves it as a PNG file there.
     @Published var finderPasteImage: Bool {
         didSet { UserDefaults.standard.set(finderPasteImage, forKey: Key.finderPasteImage) }
@@ -305,11 +291,6 @@ final class Settings: ObservableObject {
         didSet { UserDefaults.standard.set(shelfKeepAfterDrag, forKey: Key.shelfKeepAfterDrag) }
     }
 
-    /// Offer to clean up after an app disappears from Applications.
-    @Published var watchRemovedApps: Bool {
-        didSet { UserDefaults.standard.set(watchRemovedApps, forKey: Key.watchRemovedApps) }
-    }
-
     /// Look for outdated Homebrew packages in the background twice a day.
     @Published var brewAutoCheck: Bool {
         didSet { UserDefaults.standard.set(brewAutoCheck, forKey: Key.brewAutoCheck) }
@@ -318,11 +299,6 @@ final class Settings: ObservableObject {
     /// What a finished scrolling screenshot does: copied, by default.
     @Published var scrollCaptureAction: ScrollCaptureAction {
         didSet { UserDefaults.standard.set(scrollCaptureAction.rawValue, forKey: Key.scrollCaptureAction) }
-    }
-
-    /// Paths the cache cleaner must never offer again.
-    @Published var cacheCleanerSkipped: [String] {
-        didSet { UserDefaults.standard.set(cacheCleanerSkipped, forKey: Key.cacheCleanerSkipped) }
     }
 
     func isIgnored(_ bundleID: String?) -> Bool {
@@ -337,6 +313,12 @@ final class Settings: ObservableObject {
 
     private init() {
         let defaults = UserDefaults.standard
+        // Values written by features that have since been removed. Snippets in
+        // particular were plain text the user typed, so they should not linger.
+        for retired in ["snippets", "snippetsEnabled", "finderRenameKey",
+                        "watchRemovedApps", "cacheCleanerSkipped"] {
+            defaults.removeObject(forKey: retired)
+        }
         defaults.register(defaults: [
             Key.theme: ThemePreference.auto.rawValue,
             Key.pasteAutomatically: true,
@@ -357,13 +339,9 @@ final class Settings: ObservableObject {
             Key.colorFormat: ColorFormat.hex.rawValue,
             Key.historyMaxAge: HistoryAge.off.rawValue,
             Key.showSourceIcons: true,
-            Key.snippetsEnabled: true,
-            Key.finderRenameKey: true,
             Key.finderPasteImage: true,
             Key.shelfKeepAfterDrag: false,
-            Key.watchRemovedApps: true,
             Key.brewAutoCheck: true,
-            Key.cacheCleanerSkipped: [String](),
             Key.scrollCaptureAction: ScrollCaptureAction.copy.rawValue
         ])
 
@@ -388,13 +366,9 @@ final class Settings: ObservableObject {
         colorFormat = ColorFormat(rawValue: defaults.string(forKey: Key.colorFormat) ?? "") ?? .hex
         historyMaxAge = HistoryAge(rawValue: defaults.integer(forKey: Key.historyMaxAge)) ?? .off
         showSourceIcons = defaults.bool(forKey: Key.showSourceIcons)
-        snippetsEnabled = defaults.bool(forKey: Key.snippetsEnabled)
-        finderRenameKey = defaults.bool(forKey: Key.finderRenameKey)
         finderPasteImage = defaults.bool(forKey: Key.finderPasteImage)
         shelfKeepAfterDrag = defaults.bool(forKey: Key.shelfKeepAfterDrag)
-        watchRemovedApps = defaults.bool(forKey: Key.watchRemovedApps)
         brewAutoCheck = defaults.bool(forKey: Key.brewAutoCheck)
-        cacheCleanerSkipped = defaults.stringArray(forKey: Key.cacheCleanerSkipped) ?? []
         scrollCaptureAction = ScrollCaptureAction(
             rawValue: defaults.string(forKey: Key.scrollCaptureAction) ?? ""
         ) ?? .copy
